@@ -20,7 +20,7 @@ The Wi-Fi module passes the mainboard's frames through unchanged:
 
 | Type | Direction | Meaning |
 |---|---|---|
-| `A1` | to machine | single-byte control; `?` = status query (`0x18`, `!`, `~` halt / hold / resume: not used) |
+| `A1` | to machine | single-byte control; `?` = status query; `0x18` (Ctrl-X) = emergency halt (Alarm, halt reason 1 'manual'; Makera Studio's Stop), cleared with `$X` or `M999`; `!`, `~` hold / resume: not used |
 | `A2` | to machine | one console line (G-code or shell command) |
 | `81` | from machine | status line `<State\|MPos\|WPos\|F\|S\|T\|P\|H\|O\|...>` |
 | `82` | from machine | `diagnose` reply (switch states) |

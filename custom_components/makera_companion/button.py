@@ -19,7 +19,8 @@ class MakeraButton(MakeraEntity, ButtonEntity):
 
     async def async_press(self):
         c = self.hub.controls
-        await {"pause": c.pause, "resume": c.resume, "stop": c.stop_job}[self.key]()
+        await {"pause": c.pause, "resume": c.resume, "stop": c.stop_job,
+               "estop": c.emergency_stop}[self.key]()
 
 
 class MakeraManualButton(MakeraEntity, ButtonEntity):
@@ -27,6 +28,13 @@ class MakeraManualButton(MakeraEntity, ButtonEntity):
     def available(self):
         m = self.hub.manual
         return m.can(self.key.rsplit("_", 1)[0] if self.key.startswith("jog_") else self.key)
+
+    @property
+    def extra_state_attributes(self):
+        if self.key == "unlock" and self.hub.controls.alarm:
+            return {"halt_reason": self.hub.controls.alarm.get("reason"),
+                    "halt_code": self.hub.controls.alarm.get("code")}
+        return None
 
     async def async_press(self):
         m = self.hub.manual
@@ -36,4 +44,4 @@ class MakeraManualButton(MakeraEntity, ButtonEntity):
             return
         await {"home": m.home, "park": m.park, "spindle_on": m.spindle_start,
                "spindle_off": m.spindle_stop, "sd_refresh": m.refresh_files,
-               "sd_start": m.start_file}[self.key]()
+               "sd_start": m.start_file, "unlock": m.unlock}[self.key]()

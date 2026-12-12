@@ -12,7 +12,7 @@ import time
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .client import CONFIRM_TOOL, MAX_RPM, MIN_RPM, Session
+from .client import CONFIRM_TOOL, ESTOP, MAX_RPM, MIN_RPM, Session
 
 _LOGGER = logging.getLogger(__name__)
 REFRESH_IDLE_S = 60
@@ -33,6 +33,7 @@ class Controls:
         self.pause_pending_until = 0.0
         self.paused_rpm = None
         self.hold_in_tool = False   # suspended by the height-map gate during a tool change
+        self.alarm = None           # {'code', 'reason'} read once when the machine enters Alarm
         self.task = None
 
     # ---------------------------------------------------------------- gating
@@ -47,6 +48,8 @@ class Controls:
             return t.state == "Run" and t.job_active
         if action == "resume":
             return t.state == "Pause"
+        if action == "estop":
+            return t.state not in ("Alarm", None)
         if action == "stop":
             return ((t.state in STOPPABLE and (t.job_active or t.state in ("Pause", "Hold")))
                     or t.paused_unconfirmed(time.time()))
@@ -171,6 +174,38 @@ class Controls:
         self.hold_in_tool = False
         self.hub.save_soon()
         _LOGGER.info("resume sent")
+
+    async def emergency_stop(self):
+        """Ctrl-X, as Makera Studio's Stop: the firmware halts at once and drops the job (Alarm,
+        reason 'manual'). Not reversible; clear it with Unlock (manual option), Studio or the
+        machine. Sent on its own connection, so it never waits behind another command."""
+        if not self.can("estop"):
+            raise HomeAssistantError("Makera: emergency stop needs the machine online and not already in Alarm")
+        try:
+            async with Session(self.hub.ip, self.allowed) as s:
+                await s._send(ESTOP)
+                await asyncio.sleep(0.2)          # let it arrive before the session closes
+        except PermissionError as err:
+            raise HomeAssistantError("Makera: controls are off or the machine is offline") from err
+        except (OSError, asyncio.TimeoutError) as err:
+            raise HomeAssistantError(f"Makera: emergency stop failed: {err}") from err
+        self.hub.tracker.hold(0.0)
+        self.pause_pending_until = 0.0
+        self.paused_rpm = None
+        self.hold_in_tool = False
+        _LOGGER.warning("emergency stop sent (Ctrl-X)")
+
+    async def read_alarm(self):
+        """One '?' when the machine enters Alarm: why it halted (shown on the Unlock button)."""
+        try:
+            st = await self._do(lambda s: s.status())
+        except HomeAssistantError as err:
+            _LOGGER.debug("alarm read failed: %s", err)
+            return
+        if st and st.get("state") == "Alarm":
+            self.alarm = {"code": st.get("halt_code"), "reason": st.get("halt_reason")}
+            _LOGGER.info("alarm: %s", self.alarm)
+            self.hub.notify()
 
     async def stop_job(self):
         if not self.can("stop"):

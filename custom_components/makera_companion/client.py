@@ -4,6 +4,8 @@ takes free text. Numbers (fan power, spindle speed) are range-checked integers.
 
 Commands, from the MakeraZ1Firmware source (a9918d9) and checked on a Z1 Pro:
   status       CTRL_SINGLE '?'                       read
+  emergency    CTRL_SINGLE 0x18 (Ctrl-X)             halt at once: the job is dropped, state Alarm
+                                                     (halt reason 'manual'); Makera Studio's Stop
   diagnose     console 'diagnose'                    read (switch states)
   suspend      console 'suspend'                     waits for queued moves, then Pause
   resume       console 'resume'                      drives back to the saved XYZ at F1000, continues
@@ -18,6 +20,8 @@ Commands, from the MakeraZ1Firmware source (a9918d9) and checked on a Z1 Pro:
 Manual control (advanced option, only while no job runs):
   $J <axis><mm> F<scale>  jog relative to the current position, scale = share of max rate
   $H           home        M496.1       park at the clearance position
+  $X           unlock: clear the Alarm (halt) state, no motion; only for halt reasons that
+               need no reset or power cycle (codes below 21)
   play /sd/gcodes/<file>  start a file      ls -s <dir>  list /sd/gcodes or /sd/videos (read)
 Job details (with controls, read only): 'progress' gives the playing file, 'cat <file> 80' its
 header with the tool list, and one '?' at a tool change gives the wanted tool.
@@ -51,6 +55,7 @@ def _frame(ptype, data: bytes) -> bytes:
 
 
 STATUS = _frame(PTYPE_CTRL_SINGLE, b"?")
+ESTOP = _frame(PTYPE_CTRL_SINGLE, b"\x18")     # Ctrl-X: emergency halt (Studio's Stop)
 DIAGNOSE = _frame(PTYPE_CTRL_MULTI, b"diagnose")
 
 # Fixed console lines. Keys are what the integration may ask for; values are exact bytes.
@@ -64,6 +69,7 @@ _LINES = {
     # Manual control (advanced option): only sent when no job is running.
     "home": b"$H",            # homing cycle (G28 / G28.2)
     "park": b"M496.1",        # raise Z to clearance, then go to the clearance XY position
+    "unlock": b"$X",          # clear the halt (Alarm) state; nothing moves
     # Job details (read only): the playing file, then its header via cat_frame().
     "progress": b"progress",
     "grid": b"M375.1",        # print the auto-leveling grid in memory (read only)

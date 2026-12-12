@@ -266,9 +266,14 @@ class MakeraHub:
             _LOGGER.debug("%s: %s -> %s", self.name, prev, b.state)
             if self.jobinfo:
                 self.jobinfo.on_state(b.state)
+            if self.controls:
+                if b.state == "Alarm":
+                    self.hass.async_create_task(self.controls.read_alarm())
+                elif prev == "Alarm":
+                    self.controls.alarm = None
             if b.state == "Pause" and self.controls and self.controls.pause_pending_until:
                 self.hass.async_create_task(self.controls.on_paused())
-            if prev in ("Run", "Pause", "Tool") or b.state in ("Run", "Pause", "Tool") or self.manual:
+            if prev in ("Run", "Pause", "Tool", "Alarm") or b.state in ("Run", "Pause", "Tool", "Alarm") or self.manual:
                 self._push(now, force=True)       # button availability follows the state
         self._emit(events)
         self._push(now)

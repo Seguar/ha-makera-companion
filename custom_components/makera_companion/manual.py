@@ -17,6 +17,7 @@ from .client import (CONFIRM_TOOL, GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, M
 from .jobplan import LIMIT_MM, PlanError, bounds, m495_line, origin_line
 
 _LOGGER = logging.getLogger(__name__)
+UNLOCK_MAX_CODE = 21     # firmware halt codes 21+ need a reset or power cycle (Kernel.h)
 MAX_PLANS = 50
 
 MANUAL_WINDOW_S = 120          # a jog / home / park does not count as a job start
@@ -57,6 +58,8 @@ class Manual:
                 and not t.paused_unconfirmed(time.time()))
 
     def can(self, action):
+        if action == "unlock":
+            return self.controls.allowed() and self.hub.tracker.state == "Alarm"
         if action == "spindle_off":
             return self.controls.allowed() and (self.spindle_on or not self.hub.tracker.job_active)
         if action == "sd_refresh":
@@ -195,6 +198,30 @@ class Manual:
         await self.controls._do(seq)
         _LOGGER.info("started %s/%s%s", GCODES_DIR, name, f" with {line.strip()}" if line else "")
         return {"name": name, "leveling": line.strip() if line else None}
+
+    async def unlock(self):
+        """'$X': clear the Alarm (halt) state. Nothing moves; the firmware then asks for homing.
+        Refused for halt reasons that need a reset or power cycle, and when no reason is given."""
+        if not self.can("unlock"):
+            raise HomeAssistantError("Makera: the machine is not in Alarm")
+
+        async def seq(s):
+            st = await s.status() or {}
+            if st.get("state") != "Alarm":
+                raise HomeAssistantError("Makera: the machine is not in Alarm")
+            code, reason = st.get("halt_code"), st.get("halt_reason")
+            if code is None:
+                raise HomeAssistantError("Makera: the machine reports no halt reason; unlock it at the "
+                                         "machine or in Makera Studio")
+            if code >= UNLOCK_MAX_CODE:
+                raise HomeAssistantError(f"Makera: '{reason}' needs a reset or power cycle at the machine")
+            await s.command("unlock")
+            await asyncio.sleep(0.5)
+            return reason
+        reason = await self.controls._do(seq)
+        self.controls.alarm = None
+        _LOGGER.warning("unlock ($X) sent after halt '%s'; home the machine before the next job", reason)
+        return reason
 
     async def confirm_tool_change(self):
         """'M490.2': the new tool is in. Only in Tool, only on a manual tool changer."""

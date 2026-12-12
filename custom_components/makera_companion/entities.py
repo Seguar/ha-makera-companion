@@ -71,6 +71,7 @@ BUTTONS = [
     ("button", "pause", "Pause job", {"icon": "mdi:pause"}),      # Run during a job -> suspend + M5
     ("button", "resume", "Resume job", {"icon": "mdi:play"}),     # Pause -> M3 S<rpm at pause> + G4 S4 + resume (moves the tool back)
     ("button", "stop", "Stop job", {"icon": "mdi:stop"}),         # job running or paused -> abort (not reversible)
+    ("button", "estop", "Emergency stop", {"icon": "mdi:alert-octagon"}),  # Ctrl-X: halt at once -> Alarm (Studio's Stop)
 ]
 LIGHT = ("light", "work_light", "Work light", {"icon": "mdi:lightbulb"})
 FANS = [   # percentage 5-100 in steps of 5
@@ -100,6 +101,7 @@ MANUAL_BUTTONS = [
     ("button", "spindle_off", "Spindle off", {"icon": "mdi:fan-off"}),
     ("button", "sd_refresh", "Refresh SD file list", {"icon": "mdi:refresh"}),
     ("button", "sd_start", "Start selected file", {"icon": "mdi:play-box"}),
+    ("button", "unlock", "Unlock (clear alarm)", {"icon": "mdi:lock-open-variant"}),  # $X, only in Alarm
 ]
 MANUAL_SELECTS = [
     ("select", "jog_step", "Jog step (mm)", {"icon": "mdi:ruler"}),

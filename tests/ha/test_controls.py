@@ -28,6 +28,7 @@ class FakeMachine:
         self.rpm, self.target = 0.0, 12000.0
         self.light = 1
         self.lag = 0.0              # the real firmware applies an M-code a moment after it arrives
+        self.halt = None            # halt code reported in the status line (H:), as in Alarm
 
     async def handle(self, reader, writer):
         r = P.FrameReader()
@@ -37,7 +38,8 @@ class FakeMachine:
                     self.received.append((t, d))
                     if (t, d) == (0xA1, b"?"):
                         line = (f"<{self.state}|F:0.0,0.0,100.0|S:{self.rpm},{self.target},100.0,1,38.0,25.0,0,1,0,0"
-                                "|T:2,-9.989,2|C:4,1,0,1>\n")
+                                "|T:2,-9.989,2" + (f"|H:{self.halt}" if self.halt is not None else "")
+                                + "|C:4,1,0,1>\n")
                         writer.write(frame(0x81, line.encode()))
                     elif (t, d) == (0xA2, b"diagnose"):
                         writer.write(frame(0x82, b"{S:0,12000,0,0,37,25|V:1,34|F:0,0|G:%d,0,0,1,60|T:0}" % self.light))
