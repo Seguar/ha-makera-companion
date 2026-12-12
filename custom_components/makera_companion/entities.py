@@ -122,3 +122,5 @@ JOB_INFO = [
 ]
 # Auto-leveling height map image ('M375.1', read during a job until the new probe appears).
 HEIGHT_MAP_IMAGE = ("image", "height_map", "Height map", {"icon": "mdi:grid"})
+# The job's toolpath with progress, like Makera Studio's monitor (controls; progress needs Tier 2).
+MONITOR_IMAGE = ("image", "monitor", "Monitor", {"icon": "mdi:map-marker-path"})

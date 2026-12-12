@@ -53,6 +53,7 @@ async def wait_for(cond, s=5.0):
 async def test_job_file_tools_and_wanted_tool(hass, machine):
     with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(JI, "TOOL_READ_DELAY_S", 0):
         entry, hub = await setup(hass, machine)
+        hub.monitor.on_state = lambda state: None        # this fake has no SD listing (test_monitor.py)
         t = beacons(hub, "Idle", 2, time.time())
         machine.state = "Run"
         t = beacons(hub, "Run", 40, t)          # job started

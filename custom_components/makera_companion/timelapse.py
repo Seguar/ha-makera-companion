@@ -6,6 +6,10 @@ During a job a frame is taken every `interval` seconds and written under
 /media/makera_companion/frames/. When the job ends, ffmpeg turns the frames into an MP4 of
 about TARGET_S seconds in /media/makera_companion/timelapse/, the frames are deleted, and the
 hub fires the job event 'timelapse' with the file path. The newest KEEP videos are kept.
+
+With the controls option each frame is laid out like the job view before encoding: the camera
+picture, the toolpath beside it at that moment's progress (Tier 2 status at capture time), and
+the job's height map under it. The video then keeps the map and replays the cut.
 """
 import asyncio
 import io
@@ -26,17 +30,22 @@ MIN_FRAMES = 4
 SIZE = (960, 720)        # the camera sends 1280x1024 and 640x480; scale and pad to one size
 FRAME_TIMEOUT = 8.0
 MIN_GAP = 1.0           # never grab faster than this
+VIEW_FRAME = (1280, 1024)   # composed frames: the camera picture at one size, so all match
+VIEW_WIDTH = 1600           # composed video width
+MARK_KEYS = ("played_lines", "progress", "wpos_x", "wpos_y", "wpos_z", "tool")
 
 
 def fps_for(frames: int) -> int:
     return max(MIN_FPS, min(MAX_FPS, round(frames / TARGET_S)))
 
 
-def ffmpeg_args(binary, frames_dir, fps, out):
+def ffmpeg_args(binary, frames_dir, fps, out, composed=False):
     w, h = SIZE
+    vf = (f"scale={VIEW_WIDTH}:-2:flags=lanczos,format=yuv420p" if composed else
+          f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")
     return [binary, "-hide_banner", "-loglevel", "error", "-y", "-framerate", str(fps),
             "-i", os.path.join(frames_dir, "f%05d.jpg"),
-            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+            "-vf", vf,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-movflags", "+faststart", out]
 
 
@@ -50,6 +59,7 @@ class Timelapse:
         self.count = 0
         self.started = None
         self.last_path = None
+        self.marks = {}          # frame number -> status subset at capture time (progress, position)
 
     # called by the hub from job events
     def on_event(self, etype, data=None):
@@ -64,13 +74,16 @@ class Timelapse:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.frames_dir = os.path.join(self.root, "frames", stamp)
         self.count = 0
+        self.marks = {}
         self.task = self.hub.hass.async_create_background_task(self._capture(), "makera_companion timelapse")
 
     def _end(self):
         self._cancel()
         if self.frames_dir:
             frames_dir, started, self.frames_dir = self.frames_dir, self.started, None
-            self.hub.hass.async_create_background_task(self._encode(frames_dir, started), "makera_companion timelapse encode")
+            marks, self.marks = self.marks, {}
+            self.hub.hass.async_create_background_task(self._encode(frames_dir, started, marks),
+                                                       "makera_companion timelapse encode")
 
     def _cancel(self):
         if self.task and not self.task.done():
@@ -109,15 +122,30 @@ class Timelapse:
                 self.count += 1
                 path = os.path.join(self.frames_dir, f"f{self.count:05d}.jpg")
                 await hass.async_add_executor_job(_write, path, frame)
+                hub = self.hub
+                st = hub.status if (hub.tier2 and hub.tier2.fresh()) else None
+                if st:
+                    self.marks[self.count] = {k: st.get(k) for k in MARK_KEYS}
             await asyncio.sleep(max(MIN_GAP, self.interval_s - (time.monotonic() - t0)))
 
-    async def _encode(self, frames_dir, started):
+    async def _encode(self, frames_dir, started, marks=None):
         hass = self.hub.hass
         frames = await hass.async_add_executor_job(_count, frames_dir)
         if frames < MIN_FRAMES:
             await hass.async_add_executor_job(shutil.rmtree, frames_dir, True)
             _LOGGER.info("timelapse skipped: only %d frames", frames)
             return
+        hub = self.hub
+        map_png = hub.heightmap.for_job() if hub.heightmap else None
+        mon = hub.monitor if hub.monitor and hub.monitor.tp is not None else None
+        composed = False
+        if map_png is not None or mon is not None:
+            try:
+                composed = await hass.async_add_executor_job(
+                    compose_frames, frames_dir, marks or {}, mon.tp if mon else None,
+                    mon.name if mon else None, map_png)
+            except Exception as err:  # noqa: BLE001 - fall back to the plain camera video
+                _LOGGER.warning("timelapse: job view frames failed (%s); plain frames used", err)
         binary = shutil.which("ffmpeg")
         if not binary:
             _LOGGER.warning("timelapse: ffmpeg not found; frames kept in %s", frames_dir)
@@ -126,7 +154,7 @@ class Timelapse:
         await hass.async_add_executor_job(os.makedirs, out_dir, 0o755, True)
         out = os.path.join(out_dir, os.path.basename(frames_dir) + ".mp4")
         fps = fps_for(frames)
-        proc = await asyncio.create_subprocess_exec(*ffmpeg_args(binary, frames_dir, fps, out),
+        proc = await asyncio.create_subprocess_exec(*ffmpeg_args(binary, frames_dir, fps, out, composed),
                                                     stdout=asyncio.subprocess.DEVNULL,
                                                     stderr=asyncio.subprocess.PIPE)
         try:
@@ -144,6 +172,30 @@ class Timelapse:
         self.last_path = out
         _LOGGER.info("timelapse %s: %d frames at %d fps", out, frames, fps)
         self.hub.timelapse_ready(out, frames, round(frames / fps, 1), started)
+
+
+def compose_frames(frames_dir, marks, tp, name, map_png):
+    """Rewrite every fN.jpg as the job view: picture, toolpath at that frame's progress, height
+    map. True if all frames were rewritten (they then share one size)."""
+    from .heightmap import compose
+    from .monitor import header_lines, render
+
+    names = sorted(n for n in os.listdir(frames_dir) if re.fullmatch(r"f\d{5}\.jpg", n))
+    for n in names:
+        path = os.path.join(frames_dir, n)
+        mark = marks.get(int(n[1:6])) or {}
+        mon = None
+        if tp is not None:
+            line = mark.get("played_lines")
+            pos = (mark.get("wpos_x"), mark.get("wpos_y")) if mark else None
+            mon = render(tp, line if isinstance(line, int) and line > 0 else None, pos,
+                         header_lines(name, mark, tp))
+        with open(path, "rb") as f:
+            frame = f.read()
+        out = compose(frame, map_png, mon, frame_size=VIEW_FRAME)
+        with open(path, "wb") as f:
+            f.write(out)
+    return bool(names)
 
 
 def _write(path, data):

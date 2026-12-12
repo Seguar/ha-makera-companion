@@ -1,10 +1,14 @@
 upload_file:
   fields:
     path:
-      required: true
       example: /media/cnc/board.cnc
       selector:
         text:
+    content:
+      example: "G90 G21\nG0 Z5\n..."
+      selector:
+        text:
+          multiline: true
     name:
       example: board.cnc
       selector:

@@ -10,7 +10,8 @@ from .const import DOMAIN
 ENTRY = "config_entry_id"
 BASE = {vol.Optional(ENTRY): cv.string}
 SCHEMAS = {
-    "upload_file": vol.Schema({**BASE, vol.Required("path"): cv.string, vol.Optional("name"): cv.string}),
+    "upload_file": vol.Schema({**BASE, vol.Exclusive("path", "source"): cv.string,
+                               vol.Exclusive("content", "source"): cv.string, vol.Optional("name"): cv.string}),
     "set_work_origin": vol.Schema({**BASE, vol.Optional("x", default=0.0): vol.Coerce(float),
                                    vol.Optional("y", default=0.0): vol.Coerce(float)}),
     "start_job": vol.Schema({**BASE, vol.Required("name"): cv.string,
@@ -35,7 +36,8 @@ def _manual(hass: HomeAssistant, call: ServiceCall):
 
 
 async def _upload(call):
-    return await _manual(call.hass, call).upload(call.data["path"], call.data.get("name"))
+    return await _manual(call.hass, call).upload(call.data.get("path"), call.data.get("name"),
+                                                 call.data.get("content"))
 
 
 async def _origin(call):

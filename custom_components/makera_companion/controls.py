@@ -34,6 +34,7 @@ class Controls:
         self.paused_rpm = None
         self.hold_in_tool = False   # suspended by the height-map gate during a tool change
         self.alarm = None           # {'code', 'reason'} read once when the machine enters Alarm
+        self.waiting = 0            # user commands waiting for the connection (a monitor fetch yields)
         self.task = None
 
     # ---------------------------------------------------------------- gating
@@ -94,13 +95,21 @@ class Controls:
 
     # ---------------------------------------------------------------- actions
     async def _do(self, fn):
+        self.waiting += 1
+        waiting = True
         try:
-            async with self.lock, Session(self.hub.ip, self.allowed) as s:
-                return await fn(s)
+            async with self.lock:
+                self.waiting -= 1
+                waiting = False
+                async with Session(self.hub.ip, self.allowed) as s:
+                    return await fn(s)
         except PermissionError as err:
             raise HomeAssistantError("Makera: controls are off or the machine is offline") from err
         except (OSError, asyncio.TimeoutError) as err:
             raise HomeAssistantError(f"Makera: command failed: {err}") from err
+        finally:
+            if waiting:
+                self.waiting -= 1
 
     async def pause(self):
         if not self.can("pause"):

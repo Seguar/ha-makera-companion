@@ -143,6 +143,13 @@ def download_frame(name: str) -> bytes:
     return _frame(FILE_START, f"download {VIDEOS_DIR}/{name}".encode())
 
 
+def gcode_download_frame(name: str) -> bytes:
+    """Only a G-code file in /sd/gcodes (the monitor's toolpath), by a safe name."""
+    if not safe_name(name) or not name.lower().endswith(UPLOAD_SUFFIXES):
+        raise ValueError(f"bad G-code name {name!r}")
+    return _frame(FILE_START, f"download {GCODES_DIR}/{name}".encode())
+
+
 UPLOAD_BLOCK = 8192
 UPLOAD_IDLE_S = 9.0          # Studio aborts after 9 s without a request from the machine
 UPLOAD_MAX = 8 * 1024 * 1024
@@ -337,12 +344,12 @@ class Session:
                 raise TransferError("connection closed")
             self._pending.extend(self.frames.feed(chunk))
 
-    async def download(self, name, out, keep_going=lambda: True):
+    async def download(self, name, out, keep_going=lambda: True, start=None):
         """Copy /sd/videos/<name> into the binary file object `out`. Returns the byte count.
         `keep_going()` is checked between blocks; when it turns false the transfer is cancelled."""
         self.frames.max_len = 0xFFFF
         self._pending = []
-        await self._send(download_frame(name))
+        await self._send(start or download_frame(name))
         got = await self._next({FILE_MD5, FILE_CAN})
         if not got or got[0] != FILE_MD5 or len(got[1]) != 32:
             raise TransferError(f"no MD5 for {name}")
@@ -376,6 +383,10 @@ class Session:
         if h.hexdigest() != md5:
             raise Md5Mismatch(name, md5, h.hexdigest(), size)
         return size
+
+    async def download_gcode(self, name, out, keep_going=lambda: True):
+        """Copy /sd/gcodes/<name> (the monitor; only while the machine is Idle or in Tool)."""
+        return await self.download(name, out, keep_going, start=gcode_download_frame(name))
 
     async def upload(self, name, data: bytes, keep_going=lambda: True, progress=lambda done, total: None):
         """Write `data` to /sd/gcodes/<name> with the Wi-Fi module's transfer, as Makera Studio

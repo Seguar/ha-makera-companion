@@ -201,10 +201,11 @@ class MakeraJobView(MakeraCamera):
     async def async_camera_image(self, width=None, height=None):
         frame = await super().async_camera_image(width, height)
         png = self.hub.heightmap.for_job() if self.hub.heightmap else None
-        if not frame or png is None:
+        mon = self.hub.monitor.for_job() if self.hub.monitor else None
+        if not frame or (png is None and mon is None):
             return frame
         try:
-            return await self.hass.async_add_executor_job(compose, frame, png)
+            return await self.hass.async_add_executor_job(compose, frame, png, mon)
         except (OSError, ValueError) as err:
             _LOGGER.debug("job view: compose failed: %s", err)
             return frame

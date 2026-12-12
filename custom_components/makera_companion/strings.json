@@ -59,11 +59,11 @@
   "services": {
     "upload_file": {
       "name": "Upload a job file",
-      "description": "Copies a .cnc / .nc file from an allowed folder (e.g. /media) to the machine's SD card (/sd/gcodes) over Wi-Fi, as Makera Studio does. Needs Manual control; only while the machine is idle. Remembers the file's cutting area for start_job.",
+      "description": "Copies a .cnc / .nc file to the machine's SD card (/sd/gcodes) over Wi-Fi, as Makera Studio does: either a file from an allowed folder (path, e.g. /media/...) or the G-code text itself (content, with name). Needs Manual control; only while the machine is idle. Remembers the file's cutting area for start_job and keeps a copy for the monitor.",
       "fields": {
         "path": {
           "name": "Path",
-          "description": "File on the Home Assistant host, in an allowed folder."
+          "description": "A file in an allowed folder such as /media. Give this or content."
         },
         "name": {
           "name": "Name on the machine",
@@ -72,6 +72,10 @@
         "config_entry_id": {
           "name": "Machine",
           "description": "Only needed with more than one machine."
+        },
+        "content": {
+          "name": "Content",
+          "description": "The G-code text itself (then name is required). Give this or path."
         }
       }
     },

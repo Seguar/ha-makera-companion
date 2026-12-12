@@ -133,15 +133,25 @@ class Manual:
     # ---------------------------------------------------------------- agent job steps (services)
     # upload -> (origin) -> start with Z probe + leveling -> confirm manual tool changes. Same
     # gating as above: the machine idle, no job; the tool confirmation only in Tool.
-    async def upload(self, path, name=None):
+    async def upload(self, path=None, name=None, content=None):
+        """From a file in an allowed folder (path), or from the text itself (content + name)."""
         self._check("upload")
-        if not self.hub.hass.config.is_allowed_path(path):
+        if (path is None) == (content is None):
+            raise HomeAssistantError("Makera: give either path or content")
+        if content is not None:
+            if not name:
+                raise HomeAssistantError("Makera: content needs a file name")
+            data = content.encode("utf-8")
+            if not 0 < len(data) <= UPLOAD_MAX:
+                raise HomeAssistantError(f"Makera: content is empty or larger than {UPLOAD_MAX // 1048576} MB")
+        elif not self.hub.hass.config.is_allowed_path(path):
             raise HomeAssistantError(f"Makera: {path} is not in an allowed folder (e.g. /media)")
         name = name or os.path.basename(path)
         if not safe_name(name) or not name.lower().endswith(UPLOAD_SUFFIXES):
             raise HomeAssistantError(f"Makera: bad file name {name!r} (letters, digits, _ . - ( ), "
                                      f"ending in {', '.join(UPLOAD_SUFFIXES)})")
-        data = await self.hub.hass.async_add_executor_job(_read, path)
+        if content is None:
+            data = await self.hub.hass.async_add_executor_job(_read, path)
         try:
             box = bounds(data.decode("utf-8", "replace"))
         except PlanError as err:
@@ -159,6 +169,8 @@ class Manual:
         if name not in self.files:
             self.files.insert(0, name)
         self.selected = name
+        if self.hub.monitor:
+            await self.hub.monitor.remember(name, data)
         self.hub.notify()
         _LOGGER.info("uploaded %s/%s (%d bytes, %d blocks), cutting area %s", GCODES_DIR, name, len(data), blocks, box)
         return {"name": name, "bytes": len(data), "area": box}
@@ -196,6 +208,8 @@ class Manual:
                 await asyncio.sleep(0.1)
             await s.play(name)
         await self.controls._do(seq)
+        if self.hub.jobinfo:
+            self.hub.jobinfo.set_file(f"{GCODES_DIR}/{name}")     # tool names before the first prompt
         _LOGGER.info("started %s/%s%s", GCODES_DIR, name, f" with {line.strip()}" if line else "")
         return {"name": name, "leveling": line.strip() if line else None}
 

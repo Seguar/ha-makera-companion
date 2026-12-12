@@ -21,6 +21,7 @@ from .controls import Controls
 from .manual import Manual
 from .jobinfo import JobInfo
 from .heightmap import HeightMap
+from .monitor import Monitor
 from .tier2 import Tier2Poller
 from .timelapse import Timelapse, Z1Timelapse
 
@@ -87,6 +88,7 @@ class MakeraHub:
         self.manual = Manual(self, self.controls) if self.controls and opts[CONF_MANUAL] else None
         self.jobinfo = JobInfo(self) if self.controls else None
         self.heightmap = HeightMap(self) if self.controls else None
+        self.monitor = Monitor(self, hass.config.path(DOMAIN, "gcode")) if self.controls else None
         self.camera_feed = None
         self.tier2_enabled = bool(opts[CONF_TIER2])
         self.tier2 = (Tier2Poller(self, float(opts[CONF_TIER2_JOB_S]), float(opts[CONF_TIER2_IDLE_S]))
@@ -156,6 +158,8 @@ class MakeraHub:
             self.heightmap.start()
         if self.jobinfo and self.tracker.job_active and not self.jobinfo.file:
             self.jobinfo.on_event("started")        # job running since before a restart
+        elif self.monitor and self.jobinfo and self.jobinfo.file:
+            self.monitor.on_file(self.jobinfo.file_name)
 
     async def async_stop(self):
         """Idempotent; stops Tier 2 first so nothing connects once unloading has begun."""
@@ -173,6 +177,8 @@ class MakeraHub:
             await self.jobinfo.stop()
         if self.heightmap:
             await self.heightmap.stop()
+        if self.monitor:
+            await self.monitor.stop()
         for u in self._unsub:
             u()
         self._unsub.clear()
@@ -266,6 +272,8 @@ class MakeraHub:
             _LOGGER.debug("%s: %s -> %s", self.name, prev, b.state)
             if self.jobinfo:
                 self.jobinfo.on_state(b.state)
+            if self.monitor:
+                self.monitor.on_state(b.state)
             if self.controls:
                 if b.state == "Alarm":
                     self.hass.async_create_task(self.controls.read_alarm())
@@ -300,6 +308,8 @@ class MakeraHub:
             if 0 < p < 100:
                 parsed["eta"] = iso_dt(time.time() + el * (100 - p) / p)
         self.status = parsed
+        if self.monitor:
+            self.monitor.on_status()
         self._push(time.time(), force=True)
 
     # --------------------------------------------------------------- outputs
@@ -328,6 +338,8 @@ class MakeraHub:
                 self.jobinfo.on_event(etype)
             if self.heightmap:
                 self.heightmap.on_event(etype)
+            if self.monitor:
+                self.monitor.on_event(etype)
         if events:
             self.store.async_delay_save(self._store_data, 1)
 

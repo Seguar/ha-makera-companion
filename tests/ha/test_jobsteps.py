@@ -230,3 +230,18 @@ async def test_cutting_area_survives_a_restart(hass, machine, tmp_path):
         machine.lines.clear()
         res = await call(hass, "start_job", name="board.cnc")
         assert res["leveling"] == "buffer M495 X0Y0O0F0A110B170I5J9H5"
+
+
+async def test_upload_from_content(hass, machine, tmp_path):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        res = await call(hass, "upload_file", content=GCODE, name="agent.cnc")
+        assert res["bytes"] == len(GCODE.encode()) and tuple(res["area"]) == (0.0, 0.0, 110.0, 170.0)
+        assert machine.files == {"/sd/gcodes/agent.cnc": GCODE.encode()}
+        assert hub.monitor.tools == {} and hub.monitor.size is None    # kept, loaded when it plays
+        assert await hass.async_add_executor_job(hub.monitor._read_cached, "agent.cnc") == GCODE.encode()
+        with pytest.raises(HomeAssistantError, match="needs a file name"):
+            await call(hass, "upload_file", content=GCODE)
+        with pytest.raises(Exception):
+            await call(hass, "upload_file", content=GCODE, name="x.cnc", path=str(tmp_path / "x.cnc"))

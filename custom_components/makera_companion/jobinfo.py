@@ -9,6 +9,8 @@ from .client import Session
 
 _LOGGER = logging.getLogger(__name__)
 TOOL_READ_DELAY_S = 2.0
+PROBE_TOOL = 0
+PROBE_NAME = "3D probe"   # the firmware asks for T0 before Z probing / auto-leveling (M495)
 READ_TRIES = 10
 RETRY_S = 20.0
 
@@ -19,7 +21,7 @@ class JobInfo:
         self.file = None          # /sd/gcodes/<name>
         self.tools = {}           # {number: name}
         self.wanted = None        # tool number the machine asks for (during Tool)
-        self.task = None
+        self.tasks = {}           # 'job' / 'tool' -> task; separate, so neither cancels the other
 
     # ------------------------------------------------------------ values for entities
     @property
@@ -29,8 +31,25 @@ class JobInfo:
     def label(self, number):
         if number is None:
             return None
-        name = self.tools.get(number)
+        name = self.tools.get(number) or (PROBE_NAME if number == PROBE_TOOL else None)
         return f"T{number}: {name}" if name else f"T{number}"
+
+    def set_file(self, path):
+        """The file is known (started from HA, or read with 'progress')."""
+        if path != self.file:
+            self.tools = {}
+        self.file = path
+        if self.hub.monitor:
+            self.hub.monitor.on_file(os.path.basename(path))
+        self.hub.notify()
+        self.hub.save_soon()
+
+    def set_tools(self, name, tools):
+        """Tool names from the job's G-code (the monitor has the file)."""
+        if name == self.file_name and tools != self.tools:
+            self.tools = dict(tools)
+            self.hub.notify()
+            self.hub.save_soon()
 
     def doc(self):
         return {"job_file": self.file_name,
@@ -40,30 +59,45 @@ class JobInfo:
     # ------------------------------------------------------------ triggers from the hub
     def on_event(self, etype):
         if etype == "started":
-            self.file, self.tools, self.wanted = None, {}, None
-            self._spawn(self._read_job())
+            # A job counts as started some seconds after it began, often while the machine
+            # already waits for the probe: keep the wanted tool read at that prompt.
+            if self.hub.tracker.state != "Tool":
+                self.wanted = None
+            self._spawn("job", self._read_job())
         elif etype in ("finished", "lost"):
             self.wanted = None
 
     def on_state(self, state):
         if state == "Tool":
-            self._spawn(self._read_wanted())
+            self._spawn("tool", self._read_wanted())
         elif self.wanted is not None:
             self.wanted = None
 
-    def _spawn(self, coro):
-        if self.task and not self.task.done():
-            self.task.cancel()
-        self.task = self.hub.hass.async_create_background_task(coro, "makera_companion job info")
+    def _spawn(self, kind, coro):
+        task = self.tasks.get(kind)
+        if task and not task.done():
+            task.cancel()
+        self.tasks[kind] = self.hub.hass.async_create_background_task(coro, f"makera_companion job info {kind}")
 
     async def stop(self):
-        if self.task and not self.task.done():
-            self.task.cancel()
+        for task in self.tasks.values():
+            if task and not task.done():
+                task.cancel()
 
     # ------------------------------------------------------------ reads
     async def _session(self, fn):
-        async with self.hub.net_lock, Session(self.hub.ip, self.hub.controls_allowed) as s:
-            return await fn(s)
+        c = self.hub.controls                  # counts as waiting: a monitor fetch gives way
+        c.waiting += 1
+        waiting = True
+        try:
+            async with self.hub.net_lock:
+                c.waiting -= 1
+                waiting = False
+                async with Session(self.hub.ip, self.hub.controls_allowed) as s:
+                    return await fn(s)
+        finally:
+            if waiting:
+                c.waiting -= 1
 
     async def _read_job(self):
         try:
@@ -76,12 +110,10 @@ class JobInfo:
             if not path:
                 _LOGGER.debug("job info: no playing file reported")
                 return
-            self.file = path
             # Tool names: the firmware's 'cat' answers "File not found" on this machine (checked
-            # 2026-12-12), so the header is not read here; see docs/PROTOCOL.md.
+            # 2026-12-12); they come from the G-code the monitor holds (set_tools).
             _LOGGER.info("job file %s", path)
-            self.hub.notify()
-            self.hub.save_soon()
+            self.set_file(path)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - details are optional

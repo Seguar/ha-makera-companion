@@ -143,13 +143,27 @@ def render_png(grid, title="") -> bytes:
     return buf.getvalue()
 
 
-def compose(frame_jpeg: bytes, map_png: bytes) -> bytes:
-    """JPEG of the camera frame with the height map next to it: under the frame when the map
-    is wider than tall (e.g. a single probed line), beside it otherwise. The map is scaled to
-    fit within the frame's size, so the picture stays at most twice the frame."""
+def compose(frame_jpeg: bytes, map_png=None, monitor_png=None, frame_size=None) -> bytes:
+    """JPEG of the camera frame with the job monitor (toolpath) beside it, at the frame's height,
+    and the height map next to that: under it when the map is wider than tall (e.g. a single
+    probed line), beside it otherwise, scaled to fit within the frame's size."""
     from PIL import Image
 
     frame = Image.open(io.BytesIO(frame_jpeg)).convert("RGB")
+    if frame_size and frame.size != tuple(frame_size):
+        frame = frame.resize(tuple(frame_size), Image.LANCZOS)
+    if monitor_png is not None:
+        mon = Image.open(io.BytesIO(monitor_png)).convert("RGB")
+        fw, fh = frame.size
+        mon = mon.resize((max(1, round(mon.width * fh / mon.height)), fh), Image.LANCZOS)
+        both = Image.new("RGB", (fw + mon.width, fh), (255, 255, 255))
+        both.paste(frame, (0, 0))
+        both.paste(mon, (fw, 0))
+        frame = both
+    if map_png is None:
+        buf = io.BytesIO()
+        frame.save(buf, "JPEG", quality=85)
+        return buf.getvalue()
     hm = Image.open(io.BytesIO(map_png)).convert("RGB")
     fw, fh = frame.size
     below = hm.width > hm.height
