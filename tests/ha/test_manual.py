@@ -155,36 +155,18 @@ async def test_option_in_advanced_section(hass, machine):
     assert res["data"][CONF_MANUAL] is True and "advanced" not in res["data"]
 
 
-async def test_controls_split_into_sub_devices(hass, machine):
+
+async def test_old_sub_devices_are_removed(hass, machine):
     from homeassistant.helpers import device_registry as dr, entity_registry as er
-    from custom_components.makera_companion.entities import GROUPS
-    entry, hub = await setup(hass, machine)                # controls + manual control
+    entry, hub = await setup(hass, machine)
     devices, entities = dr.async_get(hass), er.async_get(hass)
     main = devices.async_get_device(identifiers={(DOMAIN, hub.name)})
-
-    def device_of(eid):
-        return devices.async_get(entities.async_get(eid).device_id)
-
-    assert device_of("sensor.makera_z1p_state").id == main.id
-    for eid, group in [("button.makera_z1p_jog_x_plus", "movement"), ("button.makera_z1p_pause", "job"),
-                       ("button.makera_z1p_estop", "job"), ("number.makera_z1p_spindle_speed", "spindle"),
-                       ("fan.makera_z1p_spindle_fan", "accessories"), ("light.makera_z1p_work_light", "accessories"),
-                       ("switch.makera_z1p_auto_air", "accessories"), ("select.makera_z1p_jog_step", "movement")]:
-        d = device_of(eid)
-        assert (DOMAIN, f"{hub.name}_{group}") in d.identifiers and d.via_device_id == main.id, eid
-        assert d.name == f"Makera Z1 Pro {GROUPS[group][0]}"
-    every = {e.entity_id.split(".", 1)[1].removeprefix("makera_z1p_")
-             for e in er.async_entries_for_config_entry(entities, entry.entry_id)}
-    assert {k for _n, keys in GROUPS.values() for k in keys} <= every     # no stale keys in GROUPS
-
-
-async def test_sub_devices_removed_when_controls_off(hass, machine):
-    from homeassistant.helpers import device_registry as dr
-    entry, hub = await setup(hass, machine)
-    devices = dr.async_get(hass)
-    assert len(dr.async_entries_for_config_entry(devices, entry.entry_id)) == 5
+    assert {entities.async_get(e).device_id for e in ("button.makera_z1p_jog_x_plus", "fan.makera_z1p_spindle_fan",
+                                                       "button.makera_z1p_estop")} == {main.id}
+    old = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{hub.name}_movement")},
+                                      name="Makera Z1 Pro Movement")       # as 0.3.10 left it
     with patch("custom_components.makera_companion.hub.MakeraHub._listen", AsyncMock(return_value=None)):
-        hass.config_entries.async_update_entry(entry, options={CONF_CONTROLS: False})
+        assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
-    left = dr.async_entries_for_config_entry(devices, entry.entry_id)
-    assert [d.name for d in left] == ["Makera Z1 Pro"]
+    assert devices.async_get(old.id) is None
+    assert [d.name for d in dr.async_entries_for_config_entry(devices, entry.entry_id)] == ["Makera Z1 Pro"]

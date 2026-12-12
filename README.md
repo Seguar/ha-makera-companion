@@ -115,13 +115,6 @@ Notes:
 
 ## Entities
 
-Sensors, the camera, the images and the job event belong to the machine's device. The controls
-are split over four linked devices, so each device page holds one kind: **Job control** (pause,
-resume, stop, emergency stop, SD file and start), **Movement** (jog, step, speed, home, park,
-unlock), **Spindle** (on, off, speed) and **Fans & light** (work light, fans, external output,
-auto modes). A linked device is removed again when its option is turned off.
-
-
 | Entity | Notes |
 |---|---|
 | `sensor.makera_z1p_state` | Idle / Run / Tool / Alarm / Hold / Pause / Home / Wait / Sleep / offline |

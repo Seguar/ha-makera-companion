@@ -13,7 +13,6 @@ from homeassistant.helpers import entity_registry as er
 
 from . import services
 from .const import DOMAIN
-from .entity import device_info
 from .hub import MakeraHub
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT, Platform.CAMERA,
@@ -35,9 +34,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MakeraConfigEntry) -> bo
         await hub.async_load()
         await hub.async_listen()
         entry.runtime_data = hub
-        main = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, **device_info(hub.name))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-        _tidy_subdevices(hass, entry, hub.name, main.id)
+        _remove_old_subdevices(hass, entry, hub.name)
         await hub.async_start()          # beacons and Tier 2 only once the entities exist
     except BaseException:
         await hub.async_stop()
@@ -51,19 +49,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: MakeraConfigEntry) -> b
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
-def _tidy_subdevices(hass, entry, name, main_id):
-    """Control sub-devices: linked to the machine's device; one whose entities are no longer
-    provided (option turned off) is removed, with those entities."""
+def _remove_old_subdevices(hass, entry, name):
+    """0.3.10 put the controls on four linked devices; 0.3.11 moved them back to the machine.
+    Removes such devices once they hold nothing that this setup still provides."""
     devices, entities = dr.async_get(hass), er.async_get(hass)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         if (DOMAIN, name) in device.identifiers:
             continue
         live = [e for e in er.async_entries_for_device(entities, device.id, include_disabled_entities=True)
                 if e.disabled_by or ((st := hass.states.get(e.entity_id)) and not st.attributes.get("restored"))]
-        if not live:                               # only leftovers that this setup no longer provides
+        if not live:
             devices.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
-        elif device.via_device_id != main_id:      # shown under the machine (DeviceInfo's via_device
-            devices.async_update_device(device.id, via_device_id=main_id)   # is deprecated in 2026.12)
 
 
 async def _reload_on_options(hass: HomeAssistant, entry: MakeraConfigEntry) -> None:
