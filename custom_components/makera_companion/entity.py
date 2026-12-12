@@ -20,7 +20,7 @@ def device_info(name, group=None):
         return DeviceInfo(identifiers={(DOMAIN, name)}, name=f"Makera {model}", manufacturer=MANUFACTURER,
                           model=model, serial_number=name.rsplit("_", 1)[-1])
     return DeviceInfo(identifiers={(DOMAIN, f"{name}_{group}")}, name=f"Makera {model} {GROUPS[group][0]}",
-                      manufacturer=MANUFACTURER, model=model, via_device=(DOMAIN, name))
+                      manufacturer=MANUFACTURER, model=model)     # linked to the machine in __init__
 
 
 class MakeraEntity(Entity):
