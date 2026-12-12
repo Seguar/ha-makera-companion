@@ -199,6 +199,7 @@ class Controls:
         except (OSError, asyncio.TimeoutError) as err:
             raise HomeAssistantError(f"Makera: emergency stop failed: {err}") from err
         self.hub.tracker.hold(0.0)
+        self.hub.tracker.end_soon()
         self.pause_pending_until = 0.0
         self.paused_rpm = None
         self.hold_in_tool = False
@@ -228,6 +229,8 @@ class Controls:
             return None
         ended = await self._do(seq)
         self.hub.tracker.hold(0.0)
+        if ended is not False:             # not left waiting in Tool
+            self.hub.tracker.end_soon()
         self.pause_pending_until = 0.0
         self.paused_rpm = None
         self.hold_in_tool = False

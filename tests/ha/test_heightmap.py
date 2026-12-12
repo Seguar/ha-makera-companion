@@ -264,3 +264,21 @@ async def test_noisy_map_gate(hass, machine, tmp_path, gate):
             assert not hub.controls.hold_in_tool
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+def test_step_counts_as_noisy():
+    """probe-area 2026-12-12: smooth 0.06 mm tilt, +0.095 mm on the last 4 back-row points.
+    The scatter metric stays low; the step check must catch it, and a plain tilt must pass."""
+    xs = [i * 8.75 for i in range(9)]
+    ys = [i * 8.75 for i in range(5)]
+    tilt = [[round(0.06 * ix / 8 + 0.01 * iy / 4, 4) for ix in range(9)] for iy in range(5)]
+    step = [row[:] for row in tilt]
+    for ix in range(5, 9):
+        step[4][ix] = round(step[4][ix] + 0.095, 4)
+    clean = HM.summary({"x": xs, "y": ys, "z": tilt})
+    assert not clean["noisy"] and clean["outliers"] == []
+    s = HM.summary({"x": xs, "y": ys, "z": step})
+    assert s["noise_mm"] < HM.NOISE_LIMIT_MM and not s["scatter"]
+    assert s["noisy"] and s["step_mm"] > 0.08
+    assert {(o["x"], o["y"]) for o in s["outliers"]} >= {(xs[7], ys[4]), (xs[8], ys[4])}
+    assert HM.render_png({"x": xs, "y": ys, "z": step}, "t")[:4] == b"\x89PNG"

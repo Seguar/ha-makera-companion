@@ -41,7 +41,7 @@ names must come from the machine's own file list, and there is no way to send fr
 | — (always) | Listens to the UDP broadcast only. |
 | Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
 | Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
-| Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. |
+| Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. For the monitor, downloads the job's file (`download /sd/gcodes/<file>`) only while the machine waits at a tool prompt, never while it cuts (the Wi-Fi module streams the running file to the controller), and not at all when the file was uploaded through HA. |
 | Height-map gate | With Controls: `suspend` once, when the job's probed height map is noise (see below). Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
 | Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. Services (below): file upload to `/sd/gcodes` (the Wi-Fi module's transfer, as Makera Studio), work origin `G10L20P0 X.. Y..`, `buffer M495 …` (Studio's Z probe + leveling line) before `play`, and `M490.2` (tool change done) only while the machine waits in Tool on a manual tool changer. Unlock `$X` clears an Alarm (nothing moves; home before the next job), only while the machine is in Alarm and only for halt reasons that need no reset or power cycle: hard limit, motor errors, spindle stall, SD error and spindle alarm are refused. |
 | Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
@@ -57,20 +57,21 @@ Notes:
 - **Height map:** the grid is read once at start-up and, during a job, every 20 s while the
   machine probes the job's area (it fills the grid row by row). The image and sensor follow
   each row; the job event `height_map` fires once the grid is complete: at the next tool
-  change, after 90 s without changes, or when the job ends. A point more than 0.06 mm from
-  the median of its neighbours is marked as suspicious (usually dust or a burr under the probe).
+  change, after 90 s without changes, or when the job ends. A point more than 0.04 mm from
+  the median of its neighbours is marked as a step (usually dust or a burr under the probe); the
+  map's `step_mm` is the largest such distance.
 - **Noisy height map / gate:** the map's `noise_mm` is the mean distance of each point from the
   mean of its direct neighbours. A tilted or bowed board stays under 0.005 mm; probe touches that
   scatter (chips, dust, a bad probe contact) score 0.05 mm, and leveling with such a map drives the
-  cutter up and down by about as much. Above 0.02 mm the map is marked `noisy`, its PNG says so,
+  cutter up and down by about as much. Above 0.02 mm, or with any step, the map is marked `noisy`, its PNG says so,
   and the `height_map` event carries `noisy: true`. With the **height-map gate** option (needs
   Controls, off by default) HA also sends `suspend` when that happens, normally while the machine
   waits in Tool for the cutter after probing. While suspended, the machine's button does nothing;
   Stop cancels the job, Resume returns the machine to the tool-change wait (event attribute
   `held: true`). Untested on a real machine so far.
-- **Job services** (manual control; not yet tried on a real machine): `makera_companion.upload_file`
-  (`path` in an allowed folder such as `/media`, optional `name`; returns the file's cutting
-  area), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
+- **Job services** (manual control): `makera_companion.upload_file`
+  (`path` in an allowed folder such as `/media`, optional `name`, or `content` with the G-code
+  text and a `name`; returns the file's cutting area), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
   `start_job` (`name`, `leveling` default on, optional `points_x`/`points_y`, `clearance`) and
   `confirm_tool_change`. Leveling covers the extent of the file's G1/G2/G3 moves with Studio's
   defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
@@ -79,10 +80,24 @@ Notes:
 - **Restart inside a job:** a file started again within the job-end window (Idle for at least
   20 s, then a tool prompt) stays part of the same job, but its new probing is read and
   announced again.
-- **Job view:** `camera.makera_z1p_job_view` snapshots are the camera frame with the running
-  (or last) job's height map next to it (under the frame when the map is wider than tall), so
-  one Telegram message can carry both. Before the
-  job's map is read it is the plain frame; its live stream is the plain camera.
+- **Monitor:** `image.makera_z1p_monitor` draws the job's toolpath from above: rapids light
+  grey, cuts still to do grey, cuts done blue, the spindle as a red ring, with the file, line,
+  progress and ETA on top. Progress and position come from *Tier 2 status*; without it the
+  drawing is still made but does not advance. The file comes from HA's own upload, or is
+  downloaded at the job's first tool prompt (see the table above); the last 30 files are kept
+  under `/config/makera_companion/gcode`.
+- **Tool names:** at a tool prompt `sensor.makera_z1p_tool_wanted` names the bit to fit, from
+  the file's tool list (Makera Studio's `;@MKR|TOOL` lines, `(T2: name)` comments, Fusion's tool
+  table); T0 is the 3D probe.
+  `sensor.makera_z1p_job_file` lists them in its `job_tools` attribute.
+- **Job end:** a job closes at once when it ends on its own (the file has stopped playing and
+  the machine is Idle a few seconds later), after Stop or after the emergency stop; the
+  job-end window applies only to Idle gaps with no known cause.
+- **Job view:** `camera.makera_z1p_job_view` snapshots are the camera frame with the monitor
+  beside it and the running (or last) job's height map next to or under them, so one Telegram
+  message can carry all three. Before the job's map is read it has no map; its live stream is
+  the plain camera. With timelapse source `camera` each timelapse frame is made the same way,
+  so the video replays the toolpath and keeps the height map.
 
 ## Entities
 
@@ -99,13 +114,13 @@ Notes:
 | `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine is online and not in Alarm) |
 | `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
-| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_height_map_range`; `image.makera_z1p_height_map` | controls |
+| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_height_map_range`; `image.makera_z1p_height_map`, `image.makera_z1p_monitor` | controls |
 | `button.makera_z1p_jog_x_plus` … `_jog_z_minus`, `_home`, `_park`, `_spindle_on`, `_spindle_off`, `_sd_refresh`, `_sd_start`, `_unlock` (only in Alarm; attribute `halt_reason`); `select.makera_z1p_jog_step` / `_jog_speed` / `_sd_file`; `number.makera_z1p_spindle_speed` | manual control |
 | `sensor.makera_z1p_progress`, `_eta`, `_tool`, `_target_tool`, `_spindle_rpm`, `_feed`, `_halt_reason`, … | Tier 2 |
 
 How a job is detected: the machine is busy (Run, Tool, Hold, Pause, Wait or Home) for 30 s
-without a break, or asks for a tool; it ends after 3 min of Idle, Sleep or Alarm. Both times
-are options.
+without a break, or asks for a tool; it ends after 3 min of Idle, Sleep or Alarm (at once when
+the file has ended or was stopped, see above). Both times are options.
 
 ## Automations
 

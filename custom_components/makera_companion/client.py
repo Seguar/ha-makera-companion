@@ -23,8 +23,9 @@ Manual control (advanced option, only while no job runs):
   $X           unlock: clear the Alarm (halt) state, no motion; only for halt reasons that
                need no reset or power cycle (codes below 21)
   play /sd/gcodes/<file>  start a file      ls -s <dir>  list /sd/gcodes or /sd/videos (read)
-Job details (with controls, read only): 'progress' gives the playing file, 'cat <file> 80' its
-header with the tool list, and one '?' at a tool change gives the wanted tool.
+Job details (with controls, read only): 'progress' gives the playing file and one '?' at a tool
+change gives the wanted tool. The monitor reads the job's G-code (tool list, toolpath) with the
+file transfer below, 'download /sd/gcodes/<file>', only while the machine waits at a tool prompt.
 Z1 timelapse (option, read only, after a job): the Wi-Fi module's file transfer, as Makera Studio
 does it: B0 'download /sd/videos/<file>' -> B1 MD5, B2 view -> B2 packet count and size, then B3
 seq (from 1) -> B3 seq + data, ..., B4 end; B5 cancels, B6 asks to resend.

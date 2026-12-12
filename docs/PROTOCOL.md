@@ -29,7 +29,10 @@ The Wi-Fi module passes the mainboard's frames through unchanged:
 | `B0`–`B6` | both | file transfer, below |
 
 Useful fields of the status line: `T:tool,offset,target_tool`, `P:lines,percent,elapsed` while
-a file plays, `H:halt_reason`, `O:` the spread of the auto-leveling grid.
+a file plays (`lines` is the line of the file being executed, counted from 1 with empty lines
+included, which is what the integration's monitor follows), `H:halt_reason`, `O:` the spread of
+the auto-leveling grid. A single byte `0x18` (Ctrl-X, frame type `A1`) halts the machine at once
+(Alarm, halt reason 1, "manual"); `$X` clears that.
 
 Console lines used by the integration (all from a fixed list):
 
@@ -66,3 +69,7 @@ As Makera Studio does it:
 The machine records every job as MJPEG AVI segments of 5 minutes, 300 frames each (1 frame
 per second), in `/sd/videos/<file>-<yyyymmdd_hhmmss>.avi`. Over Wi-Fi a download ran at about
 75 kB/s.
+
+G-code files are read the same way (`download /sd/gcodes/<file>`). The Wi-Fi module holds the SD
+card and streams the playing file to the controller, so the integration downloads a file only
+while the machine waits at a tool prompt and cancels (`B5`) as soon as it moves on.

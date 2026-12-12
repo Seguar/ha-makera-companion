@@ -245,3 +245,27 @@ async def test_upload_from_content(hass, machine, tmp_path):
             await call(hass, "upload_file", content=GCODE)
         with pytest.raises(Exception):
             await call(hass, "upload_file", content=GCODE, name="x.cnc", path=str(tmp_path / "x.cnc"))
+
+
+@pytest.mark.parametrize("playing", [False, True])
+async def test_job_closes_when_no_file_plays(hass, machine, tmp_path, playing):
+    from custom_components.makera_companion import jobinfo as JI
+    with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(JI, "END_CHECK_S", 0.1), \
+            patch.object(JI, "READ_TRIES", 1):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.on_state = lambda state: None
+        await hub.heightmap.stop()                   # its grid reads are tested elsewhere
+        hub.heightmap.on_event = lambda etype: None
+        machine.state = "Run"
+        t = beacons(hub, "Run", 40, time.time())
+        assert hub.tracker.job_active
+        machine.playing = playing                   # M30 reached (or a pause that shows Idle)
+        machine.state = "Idle"
+        beacons(hub, "Idle", 1, t)
+        for _ in range(60):
+            await asyncio.sleep(0.05)
+            hub._tick(None)
+            if not hub.tracker.job_active:
+                break
+        assert hub.tracker.job_active is playing
+        assert "progress" in machine.lines

@@ -147,6 +147,28 @@ class Jobs(unittest.TestCase):
         ev, _ = self.feed(t, [("Idle", 5), ("Run", 60)], start=now)   # Idle ends the window
         self.assertEqual(self.types(ev), ["started"])
 
+    def test_end_soon_closes_at_the_first_quiet_beacon(self):
+        t = J.Tracker()
+        ev, now = self.feed(t, [("Idle", 2), ("Run", 60), ("Tool", 10)])
+        self.assertEqual(self.types(ev), ["started", "tool_change"])
+        t.end_soon()                                   # Stop pressed at the tool prompt
+        ev, now = self.feed(t, [("Tool", 2)], start=now)
+        self.assertTrue(t.job_active)                  # not quiet yet
+        ev, now = self.feed(t, [("Idle", 3)], start=now)
+        self.assertEqual(self.types(ev), ["tool_done", "finished"])
+        self.assertEqual(ev[-1][1]["end"], 74.0)       # the start of the quiet stretch
+        self.assertFalse(t.job_active)
+        ev, _ = self.feed(t, [("Run", 40)], start=now)  # the next run is a new job at once
+        self.assertEqual(self.types(ev), ["started"])
+
+    def test_end_soon_forgotten_when_running_again(self):
+        t = J.Tracker()
+        _, now = self.feed(t, [("Run", 40), ("Tool", 5)])
+        t.end_soon()                                   # Stop at the prompt did not take ...
+        ev, now = self.feed(t, [("Run", 5), ("Idle", 10)], start=now)   # ... and the job went on
+        self.assertEqual(self.types(ev), ["tool_done"])   # the normal 180 s apply again
+        self.assertTrue(t.job_active)
+
     def test_job_with_tool_change(self):
         t = J.Tracker()
         ev, now = self.feed(t, [("Idle", 5), ("Run", 100), ("Tool", 50), ("Run", 200), ("Idle", 200)])

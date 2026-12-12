@@ -19,7 +19,9 @@ import time
 
 _LOGGER = logging.getLogger(__name__)
 
-OUTLIER_MM = 0.06         # a point this far from the median of its neighbours is suspicious
+OUTLIER_MM = 0.04         # a point this far from the median of its (up to 8) neighbours is a step:
+                          # outlined, and the map counts as noisy (a 0.09 mm step ruins a 0.04 mm
+                          # cut locally; probe-area 2026-12-12 had one that the scatter missed)
 NOISE_LIMIT_MM = 0.02     # mean |point - mean of its 4 neighbours| above this: the probe read noise
                           # (real maps 2026-12-12: 0.046 and 0.053 mm; a tilted or bowed board
                           # with 5 um of noise stays under 0.004 mm)
@@ -81,8 +83,11 @@ def summary(grid):
     flat = [v for row in grid["z"] for v in row]
     bad = outliers(grid)
     n = noise(grid)
+    scatter = n is not None and n > NOISE_LIMIT_MM
+    step = max((abs(d) for _, _, _, d in outliers(grid, 0.0)), default=0.0)
     return {"range_mm": round(max(flat) - min(flat), 4), "min_mm": min(flat), "max_mm": max(flat),
-            "noise_mm": n, "noisy": n is not None and n > NOISE_LIMIT_MM,
+            "noise_mm": n, "step_mm": round(step, 4), "scatter": scatter,
+            "noisy": scatter or bool(bad),
             "points": len(flat), "size_mm": [grid["x"][-1] - grid["x"][0], grid["y"][-1] - grid["y"][0]],
             "outliers": [{"x": grid["x"][ix], "y": grid["y"][iy], "z": v, "dev": d} for ix, iy, v, d in bad]}
 
@@ -108,7 +113,7 @@ def render_png(grid, title="") -> bytes:
     mid, neg, pos = (214, 214, 214), (35, 112, 205), (210, 58, 59)
     bad = {(ix, iy) for ix, iy, _, _ in outliers(grid)}
     s = summary(grid)
-    if s["noisy"]:
+    if s["scatter"]:
         bad = set()                    # scatter everywhere: single outliers mean nothing
 
     def colour(v):
@@ -135,9 +140,13 @@ def render_png(grid, title="") -> bytes:
         d.text((left + ix * cell + cell / 2, top + ny * cell + 14), f"{xs[ix]:.1f}", anchor="mt", font=small, fill=(100, 100, 100))
     d.text((left, top + ny * cell + 44), f"X/Y mm from probe start · Z mm · range {s['range_mm']:.3f}"
            + (f" · {len(bad)} suspicious" if bad else ""), font=small, fill=(100, 100, 100))
-    if s["noisy"]:
+    if s["scatter"]:
         d.text((left, top + ny * cell + 64), f"NOISY: neighbour scatter {s['noise_mm']:.3f} mm "
                f"(limit {NOISE_LIMIT_MM:.2f}) - probe readings unreliable", font=small, fill=(200, 30, 30))
+    elif bad:
+        d.text((left, top + ny * cell + 64), f"STEP: up to {s['step_mm']:.3f} mm off its neighbours at "
+               f"{len(bad)} point(s) (limit {OUTLIER_MM:.2f}) - dirt or a burr under the probe?",
+               font=small, fill=(200, 30, 30))
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()

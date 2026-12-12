@@ -6,7 +6,8 @@ in, so it can be tested without a machine.
   a tool). Jog moves are short Run/Idle flips and do not reach start_s. The start time is taken
   back to the start of the busy stretch.
 - A job ends when the machine is Idle, Sleep or Alarm without a break for end_s seconds while
-  beacons keep arriving. The end time is the start of that stretch. Result 'alarm' if an Alarm
+  beacons keep arriving, or as soon as it is quiet once end_soon() was called (the user's Stop,
+  or the machine says no file is playing any more). The end time is the start of that stretch. Result 'alarm' if an Alarm
   came after the last Run, 'lost' if the beacon stopped for offline_s during the job, else 'done'.
 """
 import math
@@ -43,6 +44,9 @@ class Tracker:
     hold_until: float = 0.0
     # Manual control (jog, home, park, spindle): no job starts before this time; ends when quiet.
     manual_until: float = 0.0
+    # The job is known to be over (Stop, emergency stop, file ended): end it at the first quiet
+    # beacon instead of after end_s.
+    end_asap: bool = False
     run_seconds: float = 0.0
     last_quiet_s: float = 0.0       # length of the quiet stretch that the last busy state ended
     last_job: dict = field(default_factory=dict)
@@ -103,6 +107,7 @@ class Tracker:
             self.hold_until = 0.0          # resumed, or a confirmed pause / alarm: normal rules again
         if state == "Run":
             self.alarm_after_run = False
+            self.end_asap = False          # running again: the normal rules apply
         if state == "Alarm":
             self.alarm_after_run = True
             events.append(("alarm", {"during_job": self.job_active}))
@@ -122,7 +127,8 @@ class Tracker:
         if (not self.job_active and self.busy_since is not None and now - self.busy_since >= self.start_s
                 and now >= self.manual_until):
             events.append(self._start(self.busy_since))
-        if (self.job_active and self.quiet_since is not None and now - self.quiet_since >= self.end_s
+        if (self.job_active and self.quiet_since is not None
+                and (now - self.quiet_since >= self.end_s or self.end_asap)
                 and not self.paused_unconfirmed(now)):
             events.append(self._end(self.quiet_since, "alarm" if self.alarm_after_run else "done"))
         return events
@@ -137,6 +143,7 @@ class Tracker:
         return waited
 
     def _start(self, t):
+        self.end_asap = False
         self.job_active = True
         self.job_start = t
         self.tool_changes = 0
@@ -154,6 +161,7 @@ class Tracker:
         self.job_active = False
         self.job_start = None
         self.alarm_after_run = False
+        self.end_asap = False
         return ("lost" if result == "lost" else "finished", dict(self.last_job))
 
     # ------------------------------------------------------------------ views
@@ -161,6 +169,11 @@ class Tracker:
         """True on the beacon where an open job went from a long quiet stretch to Tool."""
         return (was_active and self.job_active and prev in QUIET and state == "Tool"
                 and self.last_quiet_s >= RESTART_S)
+
+    def end_soon(self):
+        """The job is over: close it at the first quiet beacon (now, if already quiet)."""
+        if self.job_active:
+            self.end_asap = True
 
     def manual(self, until):
         self.manual_until = until

@@ -4,6 +4,7 @@ asks for at a tool change. Read-only commands only: 'progress' and '?'. Read whe
 import asyncio
 import logging
 import os
+import time
 
 from .client import Session
 
@@ -13,6 +14,7 @@ PROBE_TOOL = 0
 PROBE_NAME = "3D probe"   # the firmware asks for T0 before Z probing / auto-leveling (M495)
 READ_TRIES = 10
 RETRY_S = 20.0
+END_CHECK_S = 3.0         # Idle this long inside a job: ask once whether a file still plays
 
 
 class JobInfo:
@@ -68,6 +70,8 @@ class JobInfo:
             self.wanted = None
 
     def on_state(self, state):
+        if state == "Idle" and self.hub.tracker.job_active:
+            self._spawn("end", self._check_end())
         if state == "Tool":
             self._spawn("tool", self._read_wanted())
         elif self.wanted is not None:
@@ -118,6 +122,23 @@ class JobInfo:
             raise
         except Exception as err:  # noqa: BLE001 - details are optional
             _LOGGER.debug("job info read failed: %s", err)
+
+    async def _check_end(self):
+        """File ended (M30), Studio's End or HA's Stop: the machine says 'Not currently playing',
+        so the job is closed at once instead of after the quiet window. A pause that shows as
+        Idle still reports the file, and a failed read changes nothing."""
+        try:
+            await asyncio.sleep(END_CHECK_S)
+            t = self.hub.tracker
+            if t.state != "Idle" or not t.job_active or t.paused_unconfirmed(time.time()):
+                return
+            if await self._session(lambda s: s.not_playing()):
+                _LOGGER.info("no file playing: the job ends now")
+                t.end_soon()
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - the quiet window still ends the job
+            _LOGGER.debug("end check failed: %s", err)
 
     async def _read_wanted(self):
         try:
