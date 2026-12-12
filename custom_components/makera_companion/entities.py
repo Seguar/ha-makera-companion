@@ -61,6 +61,19 @@ CAMERA = ("camera", "camera", "Camera", {"icon": "mdi:cctv"})
 JOB_VIEW = ("camera", "job_view", "Job view", {"icon": "mdi:cctv"})
 
 
+# Controls are split over sub-devices of the machine (linked with via_device), so each device
+# page lists one kind of control. Keys not listed here stay on the machine's own device.
+GROUPS = {
+    "job": ("Job control", ["pause", "resume", "stop", "estop", "sd_file", "sd_refresh", "sd_start"]),
+    "movement": ("Movement", ["jog_x_plus", "jog_x_minus", "jog_y_plus", "jog_y_minus", "jog_z_plus",
+                              "jog_z_minus", "jog_step", "jog_speed", "home", "park", "unlock"]),
+    "spindle": ("Spindle", ["spindle_on", "spindle_off", "spindle_speed"]),
+    "accessories": ("Fans & light", ["work_light", "spindle_fan", "control_box_fan", "external_output",
+                                     "collector_auto", "auto_air", "auto_bed_clean"]),
+}
+GROUP_OF = {key: group for group, (_name, keys) in GROUPS.items() for key in keys}
+
+
 def entity_id(platform, key, prefix=OBJECT_PREFIX):
     return f"{platform}.{prefix}_{key}"
 

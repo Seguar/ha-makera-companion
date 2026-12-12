@@ -26,7 +26,7 @@ from .tier2 import Tier2Poller
 from .timelapse import Timelapse, Z1Timelapse
 
 _LOGGER = logging.getLogger(__name__)
-SLOW_KEYS = ("last_seen", "job_elapsed", "run_hours")   # refreshed once a minute, not at 2 Hz
+SLOW_KEYS = ("job_elapsed", "run_hours")   # refreshed once a minute, not at 2 Hz
 CHECKPOINT_S = 60
 
 
@@ -104,6 +104,7 @@ class MakeraHub:
         self._unsub = []
         self._last_key = None
         self._last_push = 0.0
+        self._online_since = None     # first beacon of the current online spell
 
     @property
     def signal_update(self):
@@ -265,6 +266,8 @@ class MakeraHub:
             return
         self.ip, self.port = b.ip, b.port
         prev, was_active = self.tracker.state, self.tracker.job_active
+        if not self.tracker.online(now):
+            self._online_since = now               # first beacon of an online spell
         events = self.tracker.beacon(b.state, now)
         if self.heightmap and self.tracker.program_restarted(prev, b.state, was_active):
             _LOGGER.info("%s: program restarted inside the job: reading the height map again", self.name)
@@ -358,6 +361,14 @@ class MakeraHub:
         lj = dict(t.last_job) if t.last_job else None
         if lj:
             lj["start"], lj["end"] = iso(lj.get("start")), iso(lj.get("end"))
+        # 'Last seen' changes only when the machine comes online or goes offline: while online
+        # it holds the start of the online spell, once offline its last beacon (no logbook spam).
+        if t.online(now):
+            if self._online_since is None:         # e.g. online already when HA started
+                self._online_since = t.last_seen
+            seen = self._online_since
+        else:
+            seen = t.last_seen
         return {
             "state": t.state, "online": t.online(now), "job_active": t.job_active,
             "paused_unconfirmed": t.paused_unconfirmed(now),
@@ -366,7 +377,7 @@ class MakeraHub:
             "tool_changes": t.tool_changes if t.job_active else 0,
             "last_job_duration": lj["duration_min"] if lj else None, "last_job": lj,
             "run_hours": round(t.run_seconds / 3600.0, 3),
-            "last_seen": iso_dt(t.last_seen), "ip": self.ip, "last_timelapse": self.last_timelapse,
+            "last_seen": iso_dt(seen or None), "ip": self.ip, "last_timelapse": self.last_timelapse,
             **(self.jobinfo.doc() if self.jobinfo else {}),
             **(self.heightmap.doc() if self.heightmap else {}),
         }

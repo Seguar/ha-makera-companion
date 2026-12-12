@@ -115,13 +115,20 @@ Notes:
 
 ## Entities
 
+Sensors, the camera, the images and the job event belong to the machine's device. The controls
+are split over four linked devices, so each device page holds one kind: **Job control** (pause,
+resume, stop, emergency stop, SD file and start), **Movement** (jog, step, speed, home, park,
+unlock), **Spindle** (on, off, speed) and **Fans & light** (work light, fans, external output,
+auto modes). A linked device is removed again when its option is turned off.
+
+
 | Entity | Notes |
 |---|---|
 | `sensor.makera_z1p_state` | Idle / Run / Tool / Alarm / Hold / Pause / Home / Wait / Sleep / offline |
 | `binary_sensor.makera_z1p_online`, `_job_active`, `_waiting_for_tool`, `_alarm` | |
 | `sensor.makera_z1p_job_started`, `_job_elapsed`, `_tool_changes` | current job |
 | `sensor.makera_z1p_last_job_duration` | attributes: start, end, result, tool_changes, tool_wait_min |
-| `sensor.makera_z1p_run_hours`, `_last_seen`, `_last_timelapse`, `_ip` | diagnostics |
+| `sensor.makera_z1p_run_hours`, `_last_seen`, `_last_timelapse`, `_ip` | diagnostics; `_last_seen` changes only when the machine comes online (then it is that time) or goes offline (its last beacon) |
 | `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map |
 | `camera.makera_z1p_camera` | camera option |
 | `camera.makera_z1p_job_view` | camera + controls options |

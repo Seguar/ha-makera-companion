@@ -6,11 +6,21 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN, MANUFACTURER
-from .entities import OBJECT_PREFIX
+from .entities import GROUP_OF, GROUPS, OBJECT_PREFIX
 
 
 def model_of(name: str) -> str:
     return "Z1 Pro" if name.startswith("Makera_Z1P") else "Z1"
+
+
+def device_info(name, group=None):
+    """The machine's device, or one of its control sub-devices (entities.GROUPS)."""
+    model = model_of(name)
+    if group is None:
+        return DeviceInfo(identifiers={(DOMAIN, name)}, name=f"Makera {model}", manufacturer=MANUFACTURER,
+                          model=model, serial_number=name.rsplit("_", 1)[-1])
+    return DeviceInfo(identifiers={(DOMAIN, f"{name}_{group}")}, name=f"Makera {model} {GROUPS[group][0]}",
+                      manufacturer=MANUFACTURER, model=model, via_device=(DOMAIN, name))
 
 
 class MakeraEntity(Entity):
@@ -27,9 +37,7 @@ class MakeraEntity(Entity):
         self._attr_entity_registry_enabled_default = extra.get("enabled", True)
         if extra.get("category") == "diagnostic":
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, hub.name)}, name=f"Makera {model_of(hub.name)}",
-            manufacturer=MANUFACTURER, model=model_of(hub.name), serial_number=hub.name.rsplit("_", 1)[-1])
+        self._attr_device_info = device_info(hub.name, GROUP_OF.get(key))
 
     async def async_added_to_hass(self):
         self.async_on_remove(async_dispatcher_connect(self.hass, self.hub.signal_update, self._update))

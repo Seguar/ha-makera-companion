@@ -1,5 +1,6 @@
 """Integration tests against Home Assistant's test harness. Run: .venv-ha/bin/pytest"""
 import time
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 from homeassistant import config_entries
@@ -146,3 +147,18 @@ async def test_port_in_use_is_not_ready(hass):
         assert not await hass.config_entries.async_setup(entry.entry_id)
     from homeassistant.config_entries import ConfigEntryState
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_last_seen_changes_only_on_online_and_offline(hass):
+    entry, hub = await setup(hass)
+    t0 = time.time() - 600
+    for i in range(0, 1200):                      # 10 minutes of beacons at 2 Hz
+        hub.on_beacon(beacon("Idle"), t0 + i / 2)
+    first = hub.state_doc(t0 + 599)["last_seen"]
+    assert first == datetime.fromtimestamp(t0, timezone.utc)      # the start of the online spell
+    assert hub.state_doc(t0 + 599.5)["last_seen"] == first
+    gone = hub.state_doc(t0 + 599.5 + 120)       # no beacon for 2 min (offline after 60 s)
+    assert gone["online"] is False
+    assert gone["last_seen"] == datetime.fromtimestamp(t0 + 599.5, timezone.utc)   # its last beacon
+    hub.on_beacon(beacon("Idle"), t0 + 800)
+    assert hub.state_doc(t0 + 800)["last_seen"] == datetime.fromtimestamp(t0 + 800, timezone.utc)
