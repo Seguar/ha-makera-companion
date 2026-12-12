@@ -16,6 +16,9 @@ BUSY = {"Run", "Tool", "Hold", "Pause", "Wait", "Home"}
 QUIET = {"Idle", "Sleep", "Alarm"}
 MACHINE_STATES = BUSY | QUIET
 MAX_STEP = 5.0   # longest gap between beacons that still counts as continuous
+# Quiet this long, then Tool, inside an open job: a program was (re)started, e.g. the same file
+# again after a stop at a tool prompt. The job stays one job, but a new probing phase may follow.
+RESTART_S = 20.0
 
 
 @dataclass
@@ -41,6 +44,7 @@ class Tracker:
     # Manual control (jog, home, park, spindle): no job starts before this time; ends when quiet.
     manual_until: float = 0.0
     run_seconds: float = 0.0
+    last_quiet_s: float = 0.0       # length of the quiet stretch that the last busy state ended
     last_job: dict = field(default_factory=dict)
 
     # ------------------------------------------------------------------ inputs
@@ -84,6 +88,8 @@ class Tracker:
             if self.job_active:
                 events.append(("tool_done", {"waited_s": round(waited)}))
         if state in BUSY:
+            if self.quiet_since is not None:
+                self.last_quiet_s = max(now - self.quiet_since, 0.0)
             self.quiet_since = None
             if self.busy_since is None:
                 self.busy_since = now
@@ -151,6 +157,11 @@ class Tracker:
         return ("lost" if result == "lost" else "finished", dict(self.last_job))
 
     # ------------------------------------------------------------------ views
+    def program_restarted(self, prev, state, was_active):
+        """True on the beacon where an open job went from a long quiet stretch to Tool."""
+        return (was_active and self.job_active and prev in QUIET and state == "Tool"
+                and self.last_quiet_s >= RESTART_S)
+
     def manual(self, until):
         self.manual_until = until
 

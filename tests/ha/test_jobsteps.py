@@ -1,0 +1,179 @@
+"""Agent job steps (services, manual option): upload to SD, work origin, start with Studio's
+Z probe + leveling line, confirm a manual tool change. A fake machine plays the Wi-Fi module's
+side of the upload (asks B2, then B3 1..N, then B4)."""
+import asyncio
+import hashlib
+import time
+from unittest.mock import patch
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.makera_companion import client as CL
+from custom_components.makera_companion import jobplan as J
+from custom_components.makera_companion import protocol as P
+
+from test_controls import FakeMachine, beacons, frame
+from test_manual import setup
+
+GCODE = "G21 G90\nG0 X0 Y0 Z5\nG1 Z-0.1 F100\nG1 X10 Y20\nG2 X110 Y170 I50 J75\nG0 X200 Y200\nM30\n"
+
+
+class UploadMachine(FakeMachine):
+    def __init__(self):
+        super().__init__()
+        self.files, self.functions = {}, 1
+        self.lines = []                           # A2 console lines
+
+    async def handle(self, reader, writer):
+        r, up = P.FrameReader(), None
+        r.max_len = 0xFFFF
+        try:
+            while chunk := await reader.read(65536):
+                for t, d in r.feed(chunk):
+                    self.received.append((t, d))
+                    if (t, d) == (0xA1, b"?"):
+                        line = (f"<{self.state}|F:0.0,0.0,100.0|S:0,0,100.0,1,38.0,25.0,0,1,0,0"
+                                f"|T:2,-9.989,2|C:4,{self.functions},0,1>\n")
+                        writer.write(frame(0x81, line.encode()))
+                    elif t == 0xA2:
+                        self.lines.append(d.decode())
+                    elif t == 0xB0:
+                        up = {"path": d.decode().split(" ", 1)[1], "blocks": {}}
+                    elif t == 0xB1:
+                        up["md5"] = d.decode()
+                        writer.write(frame(0xB2, b""))
+                    elif t == 0xB2:
+                        up["n"], up["size"] = int.from_bytes(d[:4], "big"), int.from_bytes(d[4:6], "big")
+                        writer.write(frame(0xB3, (1).to_bytes(4, "big")))
+                    elif t == 0xB3:
+                        k = int.from_bytes(d[:4], "big")
+                        up["blocks"][k] = d[4:]
+                        if k < up["n"]:
+                            writer.write(frame(0xB3, (k + 1).to_bytes(4, "big")))
+                        else:
+                            data = b"".join(up["blocks"][i] for i in range(1, up["n"] + 1))
+                            if hashlib.md5(data).hexdigest() == up["md5"]:
+                                self.files[up["path"]] = data
+                                writer.write(frame(0xB4, b""))
+                            else:
+                                writer.write(frame(0xB5, b""))
+                    await writer.drain()
+        except ConnectionResetError:
+            pass
+        writer.close()
+
+
+@pytest.fixture
+async def machine(socket_enabled):
+    m = UploadMachine()
+    server = await asyncio.start_server(m.handle, "127.0.0.1", 0)
+    m.port = server.sockets[0].getsockname()[1]
+    async with server:
+        yield m
+
+
+def test_plan_matches_studio():
+    assert J.m495_line((10, 20, 110, 170)) == "buffer M495 X10Y20O0F0A100B150I5J5H5\n"
+    assert J.bounds(GCODE) == (0.0, 0.0, 110.0, 170.0)            # G0 to 200,200 is not a cut
+    assert J.m495_line((2.5, 2.5, 97.0, 147.0)) == "buffer M495 X2.5Y2.5O0F0A94.5B144.5I5J5H5\n"
+    assert J.m495_line((0, 0, 20, 300)) == "buffer M495 X0Y0O0F0A20B300I3J15H5\n"
+    assert J.m495_line((0, 0, 20, 30), 4, 6, 2.5) == "buffer M495 X0Y0O0F0A20B30I4J6H2.5\n"
+    assert J.origin_line() == "G10L20P0 X0.0000 Y0.0000"
+    assert J.bounds("G0X0Y0\nG1X10Y5\nG28X0Y0\nG0X1Y1\nG1X2Y2\nG10L20P0X50Y50\nG92X99Y99") == (0, 0, 10, 5)
+    for bad in ("G91\nG1X1Y1", "G20\nG1X1Y1", "G0X1Y1\nM30", "G1X0Y0\nG1X5000Y1"):
+        with pytest.raises(J.PlanError):
+            J.bounds(bad)
+    for args in [((0, 0, 10, 10), 1), ((0, 0, 10, 10), 16), ((0, 0, 10, 10), None, None, 30)]:
+        with pytest.raises(J.PlanError):
+            J.m495_line(*args)
+
+
+async def _idle(hass, machine, tmp_path):
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
+    entry, hub = await setup(hass, machine)
+    beacons(hub, "Idle", 2, time.time())
+    await hass.async_block_till_done()
+    return entry, hub
+
+
+async def call(hass, service, **data):
+    return await hass.services.async_call("makera_companion", service, data, blocking=True,
+                                          return_response=service in ("upload_file", "start_job"))
+
+
+@pytest.mark.parametrize("size", [len(GCODE), 3 * CL.UPLOAD_BLOCK + 17])
+async def test_upload_and_start_with_leveling(hass, machine, tmp_path, size):
+    data = (GCODE + ";" * size)[:max(size, len(GCODE))].encode()
+    (tmp_path / "board.cnc").write_bytes(data)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        res = await call(hass, "upload_file", path=str(tmp_path / "board.cnc"))
+        assert res == {"name": "board.cnc", "bytes": len(data), "area": [0.0, 0.0, 110.0, 170.0]} or \
+            res == {"name": "board.cnc", "bytes": len(data), "area": (0.0, 0.0, 110.0, 170.0)}
+        assert machine.files == {"/sd/gcodes/board.cnc": data}
+        assert hub.manual.selected == "board.cnc"
+        await call(hass, "set_work_origin", x=1.5)
+        res = await call(hass, "start_job", name="board.cnc")
+        assert res["leveling"] == "buffer M495 X0Y0O0F0A110B170I5J9H5"
+        assert machine.lines == ["G10L20P0 X1.5000 Y0.0000", "buffer M495 X0Y0O0F0A110B170I5J9H5\n",
+                                 "play /sd/gcodes/board.cnc"]
+
+
+async def test_refusals(hass, machine, tmp_path):
+    (tmp_path / "board.cnc").write_text(GCODE)
+    (tmp_path / "air.nc").write_text("G0 X1 Y1\n")
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        for kw, msg in [({"path": "/etc/passwd"}, "allowed folder"),
+                        ({"path": str(tmp_path / "board.cnc"), "name": "../x.cnc"}, "bad file name"),
+                        ({"path": str(tmp_path / "board.cnc"), "name": "x.txt"}, "bad file name"),
+                        ({"path": str(tmp_path / "air.nc")}, "no cutting moves")]:
+            with pytest.raises(HomeAssistantError, match=msg):
+                await call(hass, "upload_file", **kw)
+        with pytest.raises(HomeAssistantError, match="upload the file"):
+            await call(hass, "start_job", name="other.cnc")              # area unknown
+        with pytest.raises(HomeAssistantError, match="not waiting"):
+            await call(hass, "confirm_tool_change")
+        assert machine.received == []
+        await call(hass, "start_job", name="other.cnc", leveling=False)  # plain play is fine
+        assert machine.lines == ["play /sd/gcodes/other.cnc"]
+        machine.lines.clear()
+        t = time.time() + 1
+        machine.state = "Run"
+        beacons(hub, "Run", 40, t)
+        await hass.async_block_till_done()
+        for service, kw in [("upload_file", {"path": str(tmp_path / "board.cnc")}),
+                            ("set_work_origin", {}), ("start_job", {"name": "board.cnc", "leveling": False})]:
+            with pytest.raises(HomeAssistantError, match="only while the machine is idle"):
+                await call(hass, service, **kw)
+        assert machine.lines == []
+
+
+async def test_confirm_tool_change(hass, machine, tmp_path):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        machine.state = "Tool"
+        beacons(hub, "Tool", 2, time.time() + 1)
+        await hass.async_block_till_done()
+        machine.functions = 5                                              # an ATC machine: refused
+        with pytest.raises(HomeAssistantError, match="manual tool changer"):
+            await call(hass, "confirm_tool_change")
+        machine.functions = 1
+        await call(hass, "confirm_tool_change")
+        assert tool_lines(machine) == ["M490.2"]
+        machine.state = "Idle"                                             # beacon still says Tool
+        with pytest.raises(HomeAssistantError, match="not waiting"):
+            await call(hass, "confirm_tool_change")
+        assert tool_lines(machine) == ["M490.2"]
+
+
+def tool_lines(m):          # during a job the hub also reads 'progress' and the grid ('M375.1')
+    return [x for x in m.lines if x not in ("progress", "M375.1")]
+
+
+async def test_services_need_manual(hass, machine, tmp_path):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await setup(hass, machine, manual=False)
+        with pytest.raises(HomeAssistantError, match="Manual control"):
+            await call(hass, "set_work_origin")

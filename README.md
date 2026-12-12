@@ -11,7 +11,8 @@ made by or affiliated with Makera.
 - Optional job details: the file being played, the tool the machine asks for, and the
   auto-leveling height map with a warning when some probe points look wrong.
 - Optional manual control (advanced): jog, home, park, spindle and starting a file from the
-  machine's SD card.
+  machine's SD card; services to upload a file, set the work origin, start it with Z probe +
+  auto-leveling and confirm a manual tool change, so an automation or agent can run a job.
 
 Tested on a Z1 Pro with Home Assistant 2026.2 to 2026.12. The Z1 should work the same way but
 has not been tested.
@@ -42,7 +43,7 @@ names must come from the machine's own file list, and there is no way to send fr
 | Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
 | Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`). Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. |
 | Height-map gate | With Controls: `suspend` once, when the job's probed height map is noise (see below). Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
-| Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. |
+| Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. Services (below): file upload to `/sd/gcodes` (the Wi-Fi module's transfer, as Makera Studio), work origin `G10L20P0 X.. Y..`, `buffer M495 …` (Studio's Z probe + leveling line) before `play`, and `M490.2` (tool change done) only while the machine waits in Tool on a manual tool changer. |
 | Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
 
 The integration cannot tell whether someone is standing at the machine. Pause, resume, stop and
@@ -67,6 +68,17 @@ Notes:
   waits in Tool for the cutter after probing. While suspended, the machine's button does nothing;
   Stop cancels the job, Resume returns the machine to the tool-change wait (event attribute
   `held: true`). Untested on a real machine so far.
+- **Job services** (manual control; not yet tried on a real machine): `makera_companion.upload_file`
+  (`path` in an allowed folder such as `/media`, optional `name`; returns the file's cutting
+  area), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
+  `start_job` (`name`, `leveling` default on, optional `points_x`/`points_y`, `clearance`) and
+  `confirm_tool_change`. Leveling covers the extent of the file's G1/G2/G3 moves with Studio's
+  defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
+  must have been uploaded with `upload_file`. Files using G91 or inches are refused. The
+  machine still asks for the probe and each tool; someone has to change them.
+- **Restart inside a job:** a file started again within the job-end window (Idle for at least
+  20 s, then a tool prompt) stays part of the same job, but its new probing is read and
+  announced again.
 - **Job view:** `camera.makera_z1p_job_view` snapshots are the camera frame with the running
   (or last) job's height map next to it (under the frame when the map is wider than tall), so
   one Telegram message can carry both. Before the

@@ -5,12 +5,16 @@ Every command comes from client.py's fixed builders. Nothing is sent while a job
 paused: the machine must be Idle, online and the controls allowed. The spindle can always be
 switched off again if this module switched it on.
 """
+import asyncio
 import logging
+import os
 import time
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .client import GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, MIN_RPM, safe_name
+from .client import (CONFIRM_TOOL, GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, MIN_RPM, UPLOAD_MAX,
+                     UPLOAD_SUFFIXES, TransferError, safe_name)
+from .jobplan import PlanError, bounds, m495_line, origin_line
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,6 +32,7 @@ class Manual:
         self.files = []                # names in /sd/gcodes, newest first
         self.selected = None
         self.spindle_on = False        # switched on by this module
+        self.plans = {}                # uploaded name -> cutting area (xmin, ymin, xmax, ymax)
 
     # ---------------------------------------------------------------- gating
     def idle(self):
@@ -105,3 +110,94 @@ class Manual:
         self.hub.tracker.manual(0.0)       # a started file is a job
         await self.controls._do(lambda s: s.play(name))
         _LOGGER.info("started %s/%s", GCODES_DIR, name)
+
+    # ---------------------------------------------------------------- agent job steps (services)
+    # upload -> (origin) -> start with Z probe + leveling -> confirm manual tool changes. Same
+    # gating as above: the machine idle, no job; the tool confirmation only in Tool.
+    async def upload(self, path, name=None):
+        self._check("upload")
+        if not self.hub.hass.config.is_allowed_path(path):
+            raise HomeAssistantError(f"Makera: {path} is not in an allowed folder (e.g. /media)")
+        name = name or os.path.basename(path)
+        if not safe_name(name) or not name.lower().endswith(UPLOAD_SUFFIXES):
+            raise HomeAssistantError(f"Makera: bad file name {name!r} (letters, digits, _ . - ( ), "
+                                     f"ending in {', '.join(UPLOAD_SUFFIXES)})")
+        data = await self.hub.hass.async_add_executor_job(_read, path)
+        try:
+            box = bounds(data.decode("utf-8", "replace"))
+        except PlanError as err:
+            raise HomeAssistantError(f"Makera: {err}") from err
+
+        def keep_going():
+            return self.controls.allowed() and self.hub.tracker.state == "Idle"
+        try:
+            blocks = await self.controls._do(lambda s: s.upload(name, data, keep_going))
+        except TransferError as err:
+            raise HomeAssistantError(f"Makera: upload failed: {err}") from err
+        self.plans[name] = box
+        if name not in self.files:
+            self.files.insert(0, name)
+        self.selected = name
+        self.hub.notify()
+        _LOGGER.info("uploaded %s/%s (%d bytes, %d blocks), cutting area %s", GCODES_DIR, name, len(data), blocks, box)
+        return {"name": name, "bytes": len(data), "area": box}
+
+    async def set_origin(self, x=0.0, y=0.0):
+        self._check("origin")
+        try:
+            line = origin_line(x, y)
+        except PlanError as err:
+            raise HomeAssistantError(f"Makera: {err}") from err
+        await self._send(lambda s: s.console(line), MANUAL_WINDOW_S)
+        _LOGGER.info("work origin: %s", line)
+
+    async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0):
+        """'buffer M495 ...' (Z probe + leveling over the file's cutting area), then 'play'
+        100 ms later, as Makera Studio does. The area is known from this module's upload."""
+        self._check("start")
+        if not safe_name(name):
+            raise HomeAssistantError(f"Makera: bad file name {name!r}")
+        line = None
+        if level:
+            box = self.plans.get(name)
+            if box is None:
+                raise HomeAssistantError("Makera: upload the file through Makera Companion first, so its "
+                                         "cutting area is known (or start without leveling)")
+            try:
+                line = m495_line(box, points_x, points_y, clearance)
+            except PlanError as err:
+                raise HomeAssistantError(f"Makera: {err}") from err
+        self.hub.tracker.manual(0.0)       # a started file is a job
+
+        async def seq(s):
+            if line:
+                await s.console(line)
+                await asyncio.sleep(0.1)
+            await s.play(name)
+        await self.controls._do(seq)
+        _LOGGER.info("started %s/%s%s", GCODES_DIR, name, f" with {line.strip()}" if line else "")
+        return {"name": name, "leveling": line.strip() if line else None}
+
+    async def confirm_tool_change(self):
+        """'M490.2': the new tool is in. Only in Tool, only on a manual tool changer."""
+        if not (self.controls.allowed() and self.hub.tracker.state == "Tool"):
+            raise HomeAssistantError("Makera: the machine is not waiting for a tool change")
+
+        async def seq(s):
+            st = await s.status() or {}
+            if st.get("state") != "Tool":
+                raise HomeAssistantError("Makera: the machine is not waiting for a tool change")
+            if st.get("functions") is None or st["functions"] & 4:
+                raise HomeAssistantError("Makera: tool confirmation is only for a manual tool changer")
+            await s._send(CONFIRM_TOOL)
+            await asyncio.sleep(0.2)          # let it arrive before the session closes
+        await self.controls._do(seq)
+        _LOGGER.info("tool change confirmed (M490.2)")
+
+
+def _read(path):
+    size = os.path.getsize(path)
+    if not 0 < size <= UPLOAD_MAX:
+        raise HomeAssistantError(f"Makera: {path} is empty or larger than {UPLOAD_MAX // 1048576} MB")
+    with open(path, "rb") as f:
+        return f.read()

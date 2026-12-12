@@ -255,8 +255,11 @@ class MakeraHub:
         if not self.ready or b.name != self.name:
             return
         self.ip, self.port = b.ip, b.port
-        prev = self.tracker.state
+        prev, was_active = self.tracker.state, self.tracker.job_active
         events = self.tracker.beacon(b.state, now)
+        if self.heightmap and self.tracker.program_restarted(prev, b.state, was_active):
+            _LOGGER.info("%s: program restarted inside the job: reading the height map again", self.name)
+            self.heightmap.on_event("started")      # as at a job start, before its tool_change
         if b.state != prev:
             _LOGGER.debug("%s: %s -> %s", self.name, prev, b.state)
             if self.jobinfo:

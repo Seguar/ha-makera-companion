@@ -7,7 +7,10 @@ strings built in client.py."""
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 
+from . import services
+from .const import DOMAIN
 from .hub import MakeraHub
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT, Platform.CAMERA,
@@ -15,6 +18,12 @@ PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT, Platform.C
              Platform.SELECT, Platform.NUMBER, Platform.IMAGE]
 
 type MakeraConfigEntry = ConfigEntry[MakeraHub]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config) -> bool:
+    services.async_register(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MakeraConfigEntry) -> bool:

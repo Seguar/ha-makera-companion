@@ -55,5 +55,83 @@
         }
       }
     }
+  },
+  "services": {
+    "upload_file": {
+      "name": "Upload a job file",
+      "description": "Copies a .cnc / .nc file from an allowed folder (e.g. /media) to the machine's SD card (/sd/gcodes) over Wi-Fi, as Makera Studio does. Needs Manual control; only while the machine is idle. Remembers the file's cutting area for start_job.",
+      "fields": {
+        "path": {
+          "name": "Path",
+          "description": "File on the Home Assistant host, in an allowed folder."
+        },
+        "name": {
+          "name": "Name on the machine",
+          "description": "Defaults to the file's name."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "Only needed with more than one machine."
+        }
+      }
+    },
+    "set_work_origin": {
+      "name": "Set work origin",
+      "description": "Makes the current position the work origin X/Y (G10 L20 P0). Needs Manual control; only while idle.",
+      "fields": {
+        "x": {
+          "name": "X",
+          "description": "Work X at the current position."
+        },
+        "y": {
+          "name": "Y",
+          "description": "Work Y at the current position."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "Only needed with more than one machine."
+        }
+      }
+    },
+    "start_job": {
+      "name": "Start a job",
+      "description": "Starts a file on the SD card. With leveling, first sends Makera Studio's Z probe + auto-leveling line (M495) over the file's cutting area. The machine asks for the probe and the tools; you change them. Needs Manual control; only while idle.",
+      "fields": {
+        "name": {
+          "name": "File",
+          "description": "Name in /sd/gcodes, uploaded with upload_file when leveling."
+        },
+        "leveling": {
+          "name": "Z probe + leveling",
+          "description": "Probe the cutting area first."
+        },
+        "points_x": {
+          "name": "Points in X",
+          "description": "Default as Studio: 3, 5, 9 or 15, at most 30 mm apart."
+        },
+        "points_y": {
+          "name": "Points in Y",
+          "description": "Default as Studio."
+        },
+        "clearance": {
+          "name": "Clearance",
+          "description": "Probe clearance height (mm)."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "Only needed with more than one machine."
+        }
+      }
+    },
+    "confirm_tool_change": {
+      "name": "Confirm tool change",
+      "description": "Tells the machine the new tool is in (M490.2), like its button. Only while it waits for a tool change, only on a manual tool changer.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "Only needed with more than one machine."
+        }
+      }
+    }
   }
 }

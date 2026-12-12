@@ -159,6 +159,8 @@ def parse_status(line: str):
         if key == "C":
             v = _floats(val)
             inch = len(v) >= 3 and v[2] == 1.0       # C: model, functions, inch_mode, absolute_mode
+            if len(v) >= 2 and v[0] is not None and v[1] is not None:
+                out["model"], out["functions"] = int(v[0]), int(v[1])   # functions bit 2 = ATC
     for f in fields[1:]:
         key, _, val = f.partition(":")
         v = _floats(val)

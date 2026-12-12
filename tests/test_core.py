@@ -201,6 +201,20 @@ class Jobs(unittest.TestCase):
         ev, _ = self.feed(t, [("Run", 60), ("Idle", 120), ("Run", 60), ("Idle", 181)])
         self.assertEqual(self.types(ev), ["started", "finished"])
 
+    def test_program_restart_inside_job(self):
+        # 2026-12-12: stopped at the T2 prompt, Idle 40 s, the same file again (probe prompt first).
+        t = J.Tracker()
+        self.feed(t, [("Idle", 2), ("Tool", 30), ("Run", 60), ("Tool", 20), ("Idle", 40)])
+        self.assertTrue(t.job_active)
+        prev, active = t.state, t.job_active
+        t.beacon("Tool", 200.0)
+        self.assertTrue(t.program_restarted(prev, "Tool", active))
+        t2 = J.Tracker()                                   # a short idle before a tool is not a restart
+        self.feed(t2, [("Run", 60), ("Idle", 10)])
+        prev, active = t2.state, t2.job_active
+        t2.beacon("Tool", 70.0)
+        self.assertFalse(t2.program_restarted(prev, "Tool", active))
+
     def test_alarm_result(self):
         t = J.Tracker()
         ev, _ = self.feed(t, [("Run", 60), ("Alarm", 30), ("Idle", 200)])

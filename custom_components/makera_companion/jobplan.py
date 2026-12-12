@@ -1,0 +1,117 @@
+"""Job planning, HA-free: the auto-leveling / Z-probe line Makera Studio sends before 'play'.
+
+Reverse-engineered from Makera Studio (Windows, 2026-12): on Start with Z probe + leveling it
+sends one console line `buffer M495 X<xmin>Y<ymin>O0F0A<w>B<h>I<nx>J<ny>H<clear>` + LF, then
+`play /sd/gcodes/<file>` 100 ms later. xmin..ymax are the extrema of the G1/G2/G3 segment
+endpoints (G0 ignored), with no extra margin. I and J default to the first of 3, 5, 9, 15 with
+span / count <= 30 mm; H defaults to 5 mm. Numbers use C++ default formatting (%g).
+"""
+import re
+
+GRID_COUNTS = (3, 5, 9, 15)
+MAX_PITCH_MM = 30.0
+DEFAULT_CLEARANCE_MM = 5.0
+MAX_GRID = 15
+LIMIT_MM = 1000.0          # sanity bound for any coordinate or size
+
+_WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
+
+
+class PlanError(ValueError):
+    pass
+
+
+def _strip(line):
+    line = re.sub(r"\([^)]*\)", "", line)
+    return line.split(";", 1)[0]
+
+
+def bounds(gcode: str):
+    """(xmin, ymin, xmax, ymax) over both endpoints of every G1/G2/G3 move. Refuses relative
+    moves (G91) and inches (G20), which Studio's simple reader would also get wrong."""
+    x = y = None
+    motion = None
+    box = [None, None, None, None]
+
+    def add(px, py):
+        if px is None or py is None:
+            return
+        box[0] = px if box[0] is None else min(box[0], px)
+        box[1] = py if box[1] is None else min(box[1], py)
+        box[2] = px if box[2] is None else max(box[2], px)
+        box[3] = py if box[3] is None else max(box[3], py)
+
+    for raw in gcode.splitlines():
+        words = _WORD.findall(_strip(raw).upper())
+        if not words:
+            continue
+        nx, ny = x, y
+        special = False                 # G10/G28/G30/G53/G92 X.. Y..: not a cut, not a new position
+        for letter, value in words:
+            if letter == "G":
+                g = float(value)
+                if g in (0, 1, 2, 3):
+                    motion = int(g)
+                elif g == 91:
+                    raise PlanError("relative coordinates (G91) are not supported")
+                elif g == 20:
+                    raise PlanError("inch units (G20) are not supported")
+                elif g in (10, 28, 30, 53, 92):
+                    special = True
+            elif letter == "X":
+                nx = float(value)
+            elif letter == "Y":
+                ny = float(value)
+        if special:
+            if any(letter == "G" and float(v) in (28, 30, 53) for letter, v in words):
+                x = y = None            # moved somewhere outside the work frame
+            continue
+        moved = (nx, ny) != (x, y)
+        if moved and motion in (1, 2, 3):
+            add(x, y)
+            add(nx, ny)
+        x, y = nx, ny
+    if None in box:
+        raise PlanError("no cutting moves (G1/G2/G3 with X/Y) in the file")
+    if any(abs(v) > LIMIT_MM for v in box):
+        raise PlanError("coordinates out of range")
+    return tuple(box)
+
+
+def grid_count(span: float) -> int:
+    if span <= 0:
+        return 5
+    for n in GRID_COUNTS:
+        if span / n <= MAX_PITCH_MM:
+            return n
+    return GRID_COUNTS[-1]
+
+
+def _g(v: float) -> str:
+    s = f"{v:g}"
+    return "0" if s == "-0" else s
+
+
+def m495_line(box, nx=None, ny=None, clearance=DEFAULT_CLEARANCE_MM, buffered=True) -> str:
+    """Z probe + auto-leveling over `box` = (xmin, ymin, xmax, ymax), as Studio's Start sends it."""
+    xmin, ymin, xmax, ymax = (float(v) for v in box)
+    w, h = xmax - xmin, ymax - ymin
+    if w < 0 or h < 0 or max(abs(xmin), abs(ymin), w, h) > LIMIT_MM:
+        raise PlanError("bad probe area")
+    nx = grid_count(w) if nx is None else int(nx)
+    ny = grid_count(h) if ny is None else int(ny)
+    if not (2 <= nx <= MAX_GRID and 2 <= ny <= MAX_GRID):
+        raise PlanError(f"grid must be 2..{MAX_GRID} points per axis")
+    if not 1 <= float(clearance) <= 20:
+        raise PlanError("clearance must be 1..20 mm")
+    line = (f"M495 X{_g(xmin)}Y{_g(ymin)}O0F0A{_g(w)}B{_g(h)}"
+            f"I{nx}J{ny}H{_g(float(clearance))}")
+    return ("buffer " if buffered else "") + line + "\n"
+
+
+def origin_line(x=0.0, y=0.0) -> str:
+    """Set G54 X/Y so the current position becomes (x, y), Studio's 'G10L20P0' form."""
+    x, y = float(x), float(y)
+    if max(abs(x), abs(y)) > LIMIT_MM:
+        raise PlanError("origin offset out of range")
+    return f"G10L20P0 X{x:.4f} Y{y:.4f}"

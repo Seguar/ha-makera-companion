@@ -108,6 +108,28 @@ async def test_height_map_stable(hass, machine, tmp_path):
         assert len([1 for e, _ in events if e == "height_map"]) == 1
 
 
+async def test_height_map_after_restart(hass, machine, tmp_path):
+    """Stopped at a tool prompt, the file started again within the job's end window: the new
+    probing is read and announced too (2026-12-12, probe-repeat2.cnc)."""
+    with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(HM, "POLL_S", 0.1), \
+         patch.object(HM, "START_DELAY_S", 0), patch.object(HM, "STABLE_S", 0.5):
+        entry, hub = await setup(hass, machine, heightmap=True)
+        hub.heightmap.root = str(tmp_path)
+        events = []
+        async_dispatcher_connect(hass, hub.signal_event, callback(lambda et, a: events.append((et, a))))
+        t = beacons(hub, "Idle", 2, time.time())
+        machine.grid = NEW
+        machine.state = "Tool"
+        t = beacons(hub, "Tool", 2, t)
+        assert await wait_for(lambda: any(e == "height_map" for e, _ in events))
+        t = beacons(hub, "Idle", 40, t)              # stopped; restarted 40 s later
+        assert hub.tracker.job_active
+        machine.grid = OLD
+        beacons(hub, "Tool", 2, t)
+        assert await wait_for(lambda: len([1 for e, _ in events if e == "height_map"]) == 2)
+        assert [e for e, _ in events].count("started") == 1
+
+
 def _jpeg(w=640, h=480):
     import io
     from PIL import Image

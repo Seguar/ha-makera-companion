@@ -137,6 +137,28 @@ def download_frame(name: str) -> bytes:
     return _frame(FILE_START, f"download {VIDEOS_DIR}/{name}".encode())
 
 
+UPLOAD_BLOCK = 8192
+UPLOAD_IDLE_S = 9.0          # Studio aborts after 9 s without a request from the machine
+UPLOAD_MAX = 8 * 1024 * 1024
+UPLOAD_SUFFIXES = (".cnc", ".nc", ".gcode")
+
+
+def upload_frame(name: str) -> bytes:
+    """B0 'upload /sd/gcodes/<name>' (Studio: no quotes, no LF). Plain safe names only, so the
+    character escaping Studio applies (space ? * ! ~ -> 01..05) is never needed."""
+    if not safe_name(name) or not name.lower().endswith(UPLOAD_SUFFIXES):
+        raise ValueError(f"bad upload name {name!r}")
+    return _frame(FILE_START, f"upload {GCODES_DIR}/{name}".encode())
+
+
+def console_frame(line: str) -> bytes:
+    """A2 console line built by jobplan (M495 / G10L20P0) or the fixed tool confirmation."""
+    return _frame(PTYPE_CTRL_MULTI, line.encode("ascii"))
+
+
+CONFIRM_TOOL = console_frame("M490.2")      # manual tool changer only: on an ATC it releases the tool
+
+
 def seq_frame(seq: int) -> bytes:
     return _frame(FILE_DATA, seq.to_bytes(4, "big"))
 
@@ -348,6 +370,63 @@ class Session:
         if h.hexdigest() != md5:
             raise Md5Mismatch(name, md5, h.hexdigest(), size)
         return size
+
+    async def upload(self, name, data: bytes, keep_going=lambda: True, progress=lambda done, total: None):
+        """Write `data` to /sd/gcodes/<name> with the Wi-Fi module's transfer, as Makera Studio
+        does for an uncompressed file: B0 upload, B1 MD5 (hex, lowercase), then the machine asks
+        (B2 -> view, B3 k -> block k) until it sends B4. Returns the number of blocks."""
+        if not data or len(data) > UPLOAD_MAX:
+            raise TransferError("file empty or too large")
+        blocks = [data[i:i + UPLOAD_BLOCK] for i in range(0, len(data), UPLOAD_BLOCK)]
+        count = len(blocks)
+        view = count.to_bytes(4, "big") + UPLOAD_BLOCK.to_bytes(2, "big")
+        self.frames.max_len = 0xFFFF
+        self._pending = []
+        sent = [upload_frame(name), _frame(FILE_MD5, hashlib.md5(data).hexdigest().encode())]
+        for f in sent:
+            await self._send(f)
+        last, past_end, served = sent[-1], 0, set()
+        while True:
+            if not keep_going():
+                await self._send(_frame(FILE_CAN, b""))
+                raise TransferError("cancelled")
+            got = await self._next({FILE_VIEW, FILE_DATA, FILE_END, FILE_CAN, FILE_RETRY}, UPLOAD_IDLE_S)
+            if got is None:
+                await self._send(_frame(FILE_CAN, b""))
+                raise TransferError(f"no request from the machine for {UPLOAD_IDLE_S:.0f} s")
+            ptype, body = got
+            if ptype == FILE_END:
+                if len(served) < count:
+                    raise TransferError(f"machine ended after {len(served)}/{count} blocks")
+                return count
+            if ptype == FILE_CAN:
+                raise TransferError("machine cancelled the upload")
+            if ptype == FILE_RETRY:
+                await self._send(last)
+                continue
+            if ptype == FILE_VIEW:
+                last = _frame(FILE_VIEW, view)
+            else:                                     # FILE_DATA: the machine asks for block k
+                if len(body) < 4:
+                    continue
+                k = int.from_bytes(body[:4], "big")
+                if k < 1:
+                    continue
+                if k > count:
+                    past_end += 1
+                    if past_end > 3:
+                        await self._send(_frame(FILE_CAN, b""))
+                        raise TransferError("machine kept asking past the last block")
+                    await self._send(_frame(FILE_END, b""))
+                    continue
+                last = _frame(FILE_DATA, k.to_bytes(4, "big") + blocks[k - 1])
+                served.add(k)
+                progress(len(served), count)
+            await self._send(last)
+
+    async def console(self, line: str):
+        await self._send(console_frame(line))
+        await asyncio.sleep(0.2)
 
     async def text(self, frame, quiet=0.6, timeout=4.0):
         """Send a console line and collect the 0x90 text it prints until the reply goes quiet."""
