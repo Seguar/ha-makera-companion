@@ -58,7 +58,8 @@ Notes:
   change, after 90 s without changes, or when the job ends. A point more than 0.06 mm from
   the median of its neighbours is marked as suspicious (usually dust or a burr under the probe).
 - **Job view:** `camera.makera_z1p_job_view` snapshots are the camera frame with the running
-  (or last) job's height map beside it, so one Telegram message can carry both. Before the
+  (or last) job's height map next to it (under the frame when the map is wider than tall), so
+  one Telegram message can carry both. Before the
   job's map is read it is the plain frame; its live stream is the plain camera.
 
 ## Entities

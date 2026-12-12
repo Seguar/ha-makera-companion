@@ -119,16 +119,21 @@ def render_png(grid, title="") -> bytes:
 
 
 def compose(frame_jpeg: bytes, map_png: bytes) -> bytes:
-    """JPEG of the camera frame with the height map scaled to its height on the right."""
+    """JPEG of the camera frame with the height map next to it: under the frame when the map
+    is wider than tall (e.g. a single probed line), beside it otherwise. The map is scaled to
+    fit within the frame's size, so the picture stays at most twice the frame."""
     from PIL import Image
 
     frame = Image.open(io.BytesIO(frame_jpeg)).convert("RGB")
     hm = Image.open(io.BytesIO(map_png)).convert("RGB")
-    h = frame.height
-    hm = hm.resize((max(1, round(hm.width * h / hm.height)), h), Image.LANCZOS)
-    out = Image.new("RGB", (frame.width + hm.width, h), (255, 255, 255))
+    fw, fh = frame.size
+    below = hm.width > hm.height
+    s = min(fw / hm.width, fh / hm.height)
+    hm = hm.resize((max(1, round(hm.width * s)), max(1, round(hm.height * s))), Image.LANCZOS)
+    size = (fw, fh + hm.height) if below else (fw + hm.width, fh)
+    out = Image.new("RGB", size, (255, 255, 255))
     out.paste(frame, (0, 0))
-    out.paste(hm, (frame.width, 0))
+    out.paste(hm, ((fw - hm.width) // 2, fh) if below else (fw, (fh - hm.height) // 2))
     buf = io.BytesIO()
     out.save(buf, "JPEG", quality=85)
     return buf.getvalue()

@@ -121,7 +121,10 @@ def test_compose():
     from PIL import Image
     png = HM.render_png(HM.parse_grid(OLD), "t")
     out = Image.open(io.BytesIO(HM.compose(_jpeg(), png)))
-    assert out.format == "JPEG" and out.height == 480 and out.width > 640
+    assert out.format == "JPEG" and out.height == 480 and out.width > 640       # tall map: beside
+    line = HM.render_png(HM.parse_grid(ROW0), "t")                              # one probed row: wide
+    out = Image.open(io.BytesIO(HM.compose(_jpeg(), line)))
+    assert out.width == 640 and 480 < out.height <= 960                         # under the frame
 
 
 async def test_job_view(hass, socket_enabled):
