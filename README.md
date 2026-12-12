@@ -64,7 +64,7 @@ Notes:
   mean of its direct neighbours. A tilted or bowed board stays under 0.005 mm; probe touches that
   scatter (chips, dust, a bad probe contact) score 0.05 mm, and leveling with such a map drives the
   cutter up and down by about as much. Above 0.02 mm, or with any step, the map is marked `noisy`, its PNG says so,
-  and the `height_map` event carries `noisy: true`. With the **height-map gate** option (needs
+  and the `height_map` event carries `noisy: true` (with `scatter` and `step_mm` saying which). With the **height-map gate** option (needs
   Controls, off by default) HA also sends `suspend` when that happens, normally while the machine
   waits in Tool for the cutter after probing. While suspended, the machine's button does nothing;
   Stop cancels the job, Resume returns the machine to the tool-change wait (event attribute

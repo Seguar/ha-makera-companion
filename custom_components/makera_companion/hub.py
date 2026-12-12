@@ -231,7 +231,8 @@ class MakeraHub:
         if self.stopped:
             return
         attrs = {"path": info["path"], "range_mm": info["range_mm"], "outliers": len(info["outliers"]),
-                 "noise_mm": info.get("noise_mm"), "noisy": bool(info.get("noisy")), "held": held,
+                 "noise_mm": info.get("noise_mm"), "step_mm": info.get("step_mm"),
+                 "scatter": bool(info.get("scatter")), "noisy": bool(info.get("noisy")), "held": held,
                  "start": iso(self.tracker.job_start)}
         _LOGGER.info("%s: job event height_map %s", self.name, attrs)
         async_dispatcher_send(self.hass, self.signal_event, "height_map", attrs)
