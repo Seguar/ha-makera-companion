@@ -1,0 +1,191 @@
+"""The user's controls: job pause / resume / stop, work light, fans, external output and the
+collector / air / bed-clean auto modes. Off unless the 'controls' option is on.
+
+Pause = 'suspend'; once the beacon reports Pause (queued moves finished) 'M5'. The machine's
+after_suspend G-code is empty, so without M5 the spindle would keep turning on a stationary tool.
+Resume = 'M3 S<rpm at pause>', 'G4 S4' (spin-up), 'resume'. Resume drives the tool back to the
+saved position, so a UI should ask to confirm.
+"""
+import asyncio
+import logging
+import time
+
+from homeassistant.exceptions import HomeAssistantError
+
+from .client import MAX_RPM, MIN_RPM, Session
+
+_LOGGER = logging.getLogger(__name__)
+REFRESH_IDLE_S = 60
+CONFIRM_DELAY_S = 1.5
+PAUSE_HOLD_S = 1800      # keep a job open this long if a pause request ends in Idle instead of Pause
+PAUSE_WAIT_S = 600        # how long a requested pause may take to reach the Pause state
+STOPPABLE = {"Run", "Pause", "Hold", "Tool", "Wait"}
+
+
+class Controls:
+    def __init__(self, hub):
+        self.hub = hub
+        self.lock = asyncio.Lock()
+        self.accessories = {}        # from diagnose
+        self.modes = {}              # collector_auto / auto_air / auto_bed_clean from status
+        self.updated = 0.0
+        self.pause_pending_until = 0.0
+        self.paused_rpm = None
+        self.task = None
+
+    # ---------------------------------------------------------------- gating
+    def allowed(self):
+        return self.hub.controls_allowed()
+
+    def can(self, action):
+        if not self.allowed():
+            return False
+        t = self.hub.tracker
+        if action == "pause":
+            return t.state == "Run" and t.job_active
+        if action == "resume":
+            return t.state == "Pause"
+        if action == "stop":
+            return ((t.state in STOPPABLE and (t.job_active or t.state in ("Pause", "Hold")))
+                    or t.paused_unconfirmed(time.time()))
+        return True
+
+    # ---------------------------------------------------------------- lifecycle
+    def start(self):
+        self.task = self.hub.hass.async_create_background_task(self._run(), "makera_companion controls")
+
+    async def stop(self):
+        if self.task:
+            self.task.cancel()
+            try:
+                await self.task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+    async def _run(self):
+        await asyncio.sleep(5)
+        while True:
+            if self.allowed() and not self.hub.tracker.job_active:
+                await self.refresh(quiet=True)
+            await asyncio.sleep(REFRESH_IDLE_S)
+
+    # ---------------------------------------------------------------- reads
+    async def refresh(self, quiet=False):
+        try:
+            async with self.lock, Session(self.hub.ip, self.allowed) as s:
+                st = await s.status()
+                diag = await s.diagnose()
+        except (OSError, asyncio.TimeoutError, PermissionError) as err:
+            if not quiet:
+                raise HomeAssistantError(f"Makera: cannot read the machine: {err}") from err
+            _LOGGER.debug("controls refresh failed: %s", err)
+            return
+        if st:
+            self.modes = {k: st[k] for k in ("collector_auto", "auto_air", "auto_bed_clean") if k in st}
+        if diag:
+            self.accessories = diag
+        self.updated = time.time()
+        self.hub.notify()
+
+    # ---------------------------------------------------------------- actions
+    async def _do(self, fn):
+        try:
+            async with self.lock, Session(self.hub.ip, self.allowed) as s:
+                return await fn(s)
+        except PermissionError as err:
+            raise HomeAssistantError("Makera: controls are off or the machine is offline") from err
+        except (OSError, asyncio.TimeoutError) as err:
+            raise HomeAssistantError(f"Makera: command failed: {err}") from err
+
+    async def pause(self):
+        if not self.can("pause"):
+            raise HomeAssistantError("Makera: nothing to pause (no running job)")
+
+        async def seq(s):
+            st = await s.status()
+            rpm = int((st or {}).get("spindle_target") or (st or {}).get("spindle_rpm") or 0)
+            self.paused_rpm = rpm if MIN_RPM <= rpm <= MAX_RPM else None
+            await s.command("suspend")
+        await self._do(seq)
+        self.pause_pending_until = time.time() + PAUSE_WAIT_S
+        self.hub.tracker.hold(time.time() + PAUSE_HOLD_S)
+        self.hub.save_soon()
+        _LOGGER.info("pause requested (spindle %s rpm saved)", self.paused_rpm)
+        if self.hub.tracker.state == "Pause":
+            self.hub.hass.async_create_task(self.on_paused())
+
+    async def on_paused(self):
+        """Called by the hub when the beacon reports Pause after a pause request."""
+        if time.time() > self.pause_pending_until:
+            return
+        self.pause_pending_until = 0.0
+        try:
+            await self._do(lambda s: s.command("spindle_off"))
+            _LOGGER.info("paused: spindle off")
+        except HomeAssistantError as err:
+            _LOGGER.error("paused, but the spindle-off command failed: %s", err)
+        await self.refresh(quiet=True)
+
+    async def resume(self):
+        if not self.can("resume"):
+            raise HomeAssistantError("Makera: the machine is not paused")
+
+        async def seq(s):
+            st = await s.status() or {}
+            running = (st.get("spindle_rpm") or 0) >= MIN_RPM
+            rpm = self.paused_rpm or int(st.get("spindle_target") or 0)
+            if not running:
+                if not MIN_RPM <= rpm <= MAX_RPM:
+                    raise HomeAssistantError("Makera: spindle speed before the pause is unknown; resume in Makera Studio")
+                await s.spindle_on(rpm)
+                await s.dwell()
+            await s.command("resume")
+        await self._do(seq)
+        self.paused_rpm = None
+        self.hub.save_soon()
+        _LOGGER.info("resume sent")
+
+    async def stop_job(self):
+        if not self.can("stop"):
+            raise HomeAssistantError("Makera: no job to stop")
+        await self._do(lambda s: s.command("abort"))
+        self.hub.tracker.hold(0.0)
+        self.pause_pending_until = 0.0
+        self.paused_rpm = None
+        _LOGGER.info("abort sent")
+
+    # The firmware applies an M-code a moment after it arrives, so a diagnose read in the same
+    # instant still shows the old state. Show the commanded state at once, then confirm.
+    _ACCESSORY = {"light": "work_light"}
+    _MODES = ("collector_auto", "auto_air", "auto_bed_clean")
+
+    def _expect(self, name, on, percent=None):
+        if name in self._MODES:
+            self.modes[name] = on
+        else:
+            key = self._ACCESSORY.get(name, name)
+            if key == "work_light":
+                self.accessories[key] = on
+            else:
+                old = self.accessories.get(key) or (False, 0)
+                self.accessories[key] = (on, percent if on and percent else old[1])
+        self.hub.notify()
+
+    async def _confirm(self):
+        await asyncio.sleep(CONFIRM_DELAY_S)
+        await self.refresh(quiet=True)
+
+    async def switch(self, name, on):
+        await self._do(lambda s: s.command(f"{name}_{'on' if on else 'off'}"))
+        self._expect(name, on)
+        await self._confirm()
+
+    async def power(self, name, percent):
+        if percent is None or percent <= 0:
+            await self._do(lambda s: s.command(f"{name}_off"))
+            self._expect(name, False)
+        else:
+            pct = min(100, max(5, int(round(percent / 5.0)) * 5))
+            await self._do(lambda s: s.power(f"{name}_on", pct))
+            self._expect(name, True, pct)
+        await self._confirm()

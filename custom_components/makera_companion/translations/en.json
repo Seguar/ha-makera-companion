@@ -1,0 +1,50 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Makera Companion",
+        "description": "Machines heard on the LAN in the last few seconds (UDP beacon on port 3333). The integration only listens; it never controls the machine.",
+        "data": {
+          "machine_name": "Machine"
+        }
+      },
+      "manual": {
+        "title": "Makera Companion",
+        "description": "No beacon was heard. Enter the machine name as it broadcasts it (Makera_Z1P_xxxxxx); the entities stay offline until its beacon arrives.",
+        "data": {
+          "machine_name": "Machine name"
+        }
+      }
+    },
+    "error": {
+      "no_beacon": "No Makera beacon heard on UDP 3333 within 5 s.",
+      "bad_name": "The name must start with Makera_.",
+      "cannot_listen": "Could not listen on UDP port 3333 (another program holds it without SO_REUSEPORT)."
+    },
+    "abort": {
+      "already_configured": "This machine is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Makera Companion options",
+        "description": "Tier 2 sends only the read-only '?' status query over TCP 2222. Leave it off until you have checked that a second client does not disturb Makera Studio (see DESIGN.md).",
+        "data": {
+          "start_s": "Busy seconds before a job counts as started",
+          "end_s": "Idle seconds before a job counts as finished",
+          "offline_s": "Seconds without a beacon before offline",
+          "tier2": "Tier 2: read-only status query over TCP",
+          "tier2_interval_job_s": "Tier 2 interval during a job (s)",
+          "tier2_interval_idle_s": "Tier 2 interval when idle (s)",
+          "camera": "Built-in camera (on demand; may pause Makera Studio's camera view while HA watches)",
+          "controls": "Controls: pause / resume / stop the job, work light, fans, external output, auto modes",
+          "timelapse": "Job timelapse (MP4 in /media/makera_companion/timelapse)",
+          "timelapse_interval_s": "Timelapse (camera source): seconds between frames",
+          "manual": "Advanced: manual control - jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)",
+          "timelapse_source": "Timelapse source: z1 = the machine's own recording, downloaded after the job; camera = frames from the built-in camera during the job (needs the camera option)"
+        }
+      }
+    }
+  }
+}

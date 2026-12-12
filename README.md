@@ -1,0 +1,113 @@
+# Makera Companion for Home Assistant
+
+An unofficial Home Assistant integration for the **Makera Z1 / Z1 Pro** desktop CNC. It is not
+made by or affiliated with Makera.
+
+- Machine state, jobs, tool changes and alarms, with no connection to the machine (it listens
+  to the machine's own network broadcast).
+- The built-in camera, and a timelapse video of every job.
+- Optional controls: pause, resume and stop a job; work light, fans, external output (for
+  example a dust collector) and the machine's auto modes.
+- Optional job details: the file being played, the tool the machine asks for, and the
+  auto-leveling height map with a warning when some probe points look wrong.
+- Optional manual control (advanced): jog, home, park, spindle and starting a file from the
+  machine's SD card.
+
+Tested on a Z1 Pro with Home Assistant 2026.2 to 2026.12. The Z1 should work the same way but
+has not been tested.
+
+## Install
+
+**HACS:** HACS → ⋮ → Custom repositories → add `https://github.com/Seguar/ha-makera-companion`
+(type Integration) → install **Makera Companion** → restart Home Assistant.
+
+**Manual:** copy `custom_components/makera_companion` into `/config/custom_components/` and
+restart Home Assistant.
+
+Then Settings → Devices & services → Add integration → **Makera Companion**. It listens for 5 s
+and lists the machines it hears on your network (the machine and Home Assistant must be on the
+same LAN segment, UDP port 3333). After an update, restart Home Assistant; reloading the
+integration does not load new code.
+
+## What it sends to the machine
+
+Nothing, unless you turn options on. Every command comes from a fixed list in
+[`client.py`](custom_components/makera_companion/client.py); numbers are range-checked, file
+names must come from the machine's own file list, and there is no way to send free-form G-code.
+
+| Option (all off by default) | What it does on the machine |
+|---|---|
+| — (always) | Listens to the UDP broadcast only. |
+| Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
+| Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
+| Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`). Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. |
+| Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. |
+| Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
+
+The integration cannot tell whether someone is standing at the machine. Pause, resume, stop and
+manual moves act on a real machine: use them only when that is safe.
+
+Notes:
+- **Manual control** appears in the options only when *Advanced mode* is on in your user
+  profile, and needs *Controls*.
+- **Control-box fan:** the firmware keeps it at least at 20 % + 2.5 % per °C above 20 °C
+  (`temperatureswitch.power` in the machine's config), so lower settings come back up.
+- **Height map:** the grid is read once at start-up and, during a job, every 20 s until the
+  machine has probed the job's area. A point more than 0.06 mm from the median of its
+  neighbours is marked as suspicious (usually dust or a burr under the probe).
+
+## Entities
+
+| Entity | Notes |
+|---|---|
+| `sensor.makera_z1p_state` | Idle / Run / Tool / Alarm / Hold / Pause / Home / Wait / Sleep / offline |
+| `binary_sensor.makera_z1p_online`, `_job_active`, `_waiting_for_tool`, `_alarm` | |
+| `sensor.makera_z1p_job_started`, `_job_elapsed`, `_tool_changes` | current job |
+| `sensor.makera_z1p_last_job_duration` | attributes: start, end, result, tool_changes, tool_wait_min |
+| `sensor.makera_z1p_run_hours`, `_last_seen`, `_last_timelapse`, `_ip` | diagnostics |
+| `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map |
+| `camera.makera_z1p_camera` | camera option |
+| `button.makera_z1p_pause` / `_resume` / `_stop` | controls; available only when the action fits the state |
+| `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
+| `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
+| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_height_map_range`; `image.makera_z1p_height_map` | controls |
+| `button.makera_z1p_jog_x_plus` … `_jog_z_minus`, `_home`, `_park`, `_spindle_on`, `_spindle_off`, `_sd_refresh`, `_sd_start`; `select.makera_z1p_jog_step` / `_jog_speed` / `_sd_file`; `number.makera_z1p_spindle_speed` | manual control |
+| `sensor.makera_z1p_progress`, `_eta`, `_tool`, `_target_tool`, `_spindle_rpm`, `_feed`, `_halt_reason`, … | Tier 2 |
+
+How a job is detected: the machine is busy (Run, Tool, Hold, Pause, Wait or Home) for 30 s
+without a break, or asks for a tool; it ends after 3 min of Idle, Sleep or Alarm. Both times
+are options.
+
+## Automations
+
+[`examples/automations.yaml`](examples/automations.yaml) has ready-to-edit automations: phone
+notifications for job start, tool change (with the tool's name when known), end and alarm; the
+timelapse and the height map to Telegram. [`examples/dashboard.yaml`](examples/dashboard.yaml)
+is a dashboard card.
+
+## Troubleshooting
+
+- **No machine found:** Home Assistant must receive UDP broadcasts on port 3333 from the
+  machine. In Docker, use host networking. Different VLANs or Wi-Fi client isolation block it.
+- **Controls unavailable:** they need the machine online (a broadcast within the last minute)
+  and, for pause/resume/stop, a running or paused job.
+- **Timelapse missing:** ffmpeg must be available to Home Assistant (it is on Home Assistant OS),
+  and `/media` must be in `allowlist_external_dirs` to send files to Telegram.
+- Debug log: add `custom_components.makera_companion: debug` under `logger:`.
+
+## Development
+
+[docs/PROTOCOL.md](docs/PROTOCOL.md) has the protocol notes and what was observed on a real machine.
+
+```sh
+python3 -m unittest discover -s tests          # protocol and job logic, standard library only
+uv run --python 3.13 --with pytest-homeassistant-custom-component --with PyTurboJPEG \
+    --no-project pytest -q tests/ha            # the integration against HA's test harness
+```
+
+`tools/watch.py` prints the state changes and job events the integration would fire (passive).
+`tools/status_probe.py --yes` sends one read-only `?` and refuses unless the machine is idle.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

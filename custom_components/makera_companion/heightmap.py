@@ -1,0 +1,202 @@
+"""Auto-leveling height map: the grid the machine probed before a job, read with 'M375.1'
+(prints the grid in memory, changes nothing). Parsing and the PNG are HA-free; the reader
+class runs inside the hub (controls option).
+
+The firmware prints the grid human-readable (config human_readable true), top row first:
+       15.2430|    0.0379     0.0332    -0.0910
+       ...
+        0.0000|    0.0008    -0.1141    -0.0055
+               -----+----------+----------+-----
+               0.0000 2.4895 4.9790
+"""
+import asyncio
+import io
+import logging
+import os
+import re
+import statistics
+import time
+
+_LOGGER = logging.getLogger(__name__)
+
+OUTLIER_MM = 0.06         # a point this far from the median of its neighbours is suspicious
+POLL_S = 20               # during a job, re-read until the grid changes ...
+POLL_FOR_S = 600          # ... for at most this long after the job starts
+START_DELAY_S = 8         # first read after HA starts
+_NUM = r"-?\d+(?:\.\d+)?"
+
+
+def parse_grid(text: str):
+    """-> {"x": [..], "y": [..] (ascending), "z": [[row for y0], [row for y1], ...]} or None."""
+    rows, xs = [], None
+    for line in (text or "").splitlines():
+        m = re.match(rf"^\s*({_NUM})\|((?:\s+{_NUM})+)\s*$", line)
+        if m:
+            rows.append((float(m.group(1)), [float(v) for v in m.group(2).split()]))
+            continue
+        if rows and re.fullmatch(rf"\s*(?:{_NUM}\s*)+", line):
+            xs = [float(v) for v in line.split()]
+    if not rows or not xs or any(len(r) != len(xs) for _, r in rows):
+        return None
+    rows.sort(key=lambda r: r[0])
+    return {"x": xs, "y": [y for y, _ in rows], "z": [r for _, r in rows]}
+
+
+def outliers(grid, limit=OUTLIER_MM):
+    """[(ix, iy, z, deviation)] for points far from the median of their (up to 8) neighbours."""
+    z, out = grid["z"], []
+    ny, nx = len(z), len(z[0])
+    for iy in range(ny):
+        for ix in range(nx):
+            nb = [z[j][i] for j in range(max(0, iy - 1), min(ny, iy + 2))
+                  for i in range(max(0, ix - 1), min(nx, ix + 2)) if (i, j) != (ix, iy)]
+            if nb:
+                dev = z[iy][ix] - statistics.median(nb)
+                if abs(dev) > limit:
+                    out.append((ix, iy, z[iy][ix], round(dev, 4)))
+    return out
+
+
+def summary(grid):
+    flat = [v for row in grid["z"] for v in row]
+    bad = outliers(grid)
+    return {"range_mm": round(max(flat) - min(flat), 4), "min_mm": min(flat), "max_mm": max(flat),
+            "points": len(flat), "size_mm": [grid["x"][-1] - grid["x"][0], grid["y"][-1] - grid["y"][0]],
+            "outliers": [{"x": grid["x"][ix], "y": grid["y"][iy], "z": v, "dev": d} for ix, iy, v, d in bad]}
+
+
+def render_png(grid, title="") -> bytes:
+    """Heat map: blue = lower, red = higher, grey = 0; outliers outlined. Needs Pillow (in HA)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    z, xs, ys = grid["z"], grid["x"], grid["y"]
+    nx, ny = len(xs), len(ys)
+    cell = max(70, min(140, 700 // max(nx, ny)))
+    left, top, right, bottom = 90, 70 if title else 30, 30, 80
+    w, h = left + nx * cell + right, top + ny * cell + bottom
+    img = Image.new("RGB", (w, h), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=max(14, cell // 6))
+        small = ImageFont.load_default(size=14)
+        big = ImageFont.load_default(size=20)
+    except TypeError:                                   # Pillow < 10.1
+        font = small = big = ImageFont.load_default()
+    lim = max(0.05, max(abs(v) for row in z for v in row))
+    mid, neg, pos = (214, 214, 214), (35, 112, 205), (210, 58, 59)
+    bad = {(ix, iy) for ix, iy, _, _ in outliers(grid)}
+
+    def colour(v):
+        t = min(1.0, abs(v) / lim)
+        end = neg if v < 0 else pos
+        return tuple(round(a + (b - a) * t) for a, b in zip(mid, end))
+
+    if title:
+        d.text((left, 22), title, fill=(25, 25, 25), font=big)
+    for iy in range(ny):                                 # top row = largest Y
+        row = ny - 1 - iy
+        for ix in range(nx):
+            x0, y0 = left + ix * cell, top + row * cell
+            v = z[iy][ix]
+            c = colour(v)
+            d.rounded_rectangle((x0 + 1, y0 + 1, x0 + cell - 2, y0 + cell - 2), 6, fill=c)
+            if (ix, iy) in bad:
+                d.rounded_rectangle((x0 + 6, y0 + 6, x0 + cell - 7, y0 + cell - 7), 4, outline=(25, 25, 25), width=3)
+            lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+            d.text((x0 + cell / 2, y0 + cell / 2), f"{v:+.3f}", anchor="mm", font=font,
+                   fill=(25, 25, 25) if lum > 140 else (245, 245, 245))
+        d.text((left - 10, top + row * cell + cell / 2), f"{ys[iy]:.1f}", anchor="rm", font=small, fill=(100, 100, 100))
+    for ix in range(nx):
+        d.text((left + ix * cell + cell / 2, top + ny * cell + 14), f"{xs[ix]:.1f}", anchor="mt", font=small, fill=(100, 100, 100))
+    s = summary(grid)
+    d.text((left, top + ny * cell + 44), f"X/Y mm from probe start · Z mm · range {s['range_mm']:.3f}"
+           + (f" · {len(bad)} suspicious" if bad else ""), font=small, fill=(100, 100, 100))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+class HeightMap:
+    """Reads the grid once at start-up (idle) and, during a job, until the machine has probed a
+    new one; then saves a PNG, updates the entities and fires the job event 'height_map'."""
+
+    def __init__(self, hub, root="/media/makera_companion"):
+        self.hub = hub
+        self.root = root
+        self.grid = None
+        self.info = None          # summary() + read_at + path
+        self.png = None
+        self.task = None
+
+    def doc(self):
+        return {"height_map_range": self.info["range_mm"] if self.info else None, "height_map": self.info}
+
+    def on_event(self, etype):
+        if etype == "started":
+            self._spawn(self._poll_job())
+
+    def start(self):
+        if self.grid is None:
+            self._spawn(self._read_once())
+
+    def _spawn(self, coro):
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.task = self.hub.hass.async_create_background_task(coro, "makera_companion height map")
+
+    async def stop(self):
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    async def _read(self):
+        from .client import Session
+        async with self.hub.net_lock, Session(self.hub.ip, self.hub.controls_allowed) as s:
+            return parse_grid(await s.text(s.grid_frame(), quiet=0.6, timeout=5.0))
+
+    async def _read_once(self):
+        try:
+            await asyncio.sleep(START_DELAY_S)
+            grid = await self._read()
+            if grid:
+                await self._store(grid, announce=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("height map read failed: %s", err)
+
+    async def _poll_job(self):
+        deadline = time.time() + POLL_FOR_S
+        while time.time() < deadline and self.hub.tracker.job_active:
+            try:
+                grid = await self._read()
+                if grid and grid != self.grid:
+                    await self._store(grid, announce=True)
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - e.g. busy while probing; try again
+                _LOGGER.debug("height map read failed: %s", err)
+            await asyncio.sleep(POLL_S)
+
+    async def _store(self, grid, announce):
+        hass = self.hub.hass
+        self.grid = grid
+        info = summary(grid)
+        title = time.strftime("Height map %d.%m %H:%M")
+        png = await hass.async_add_executor_job(render_png, grid, title)
+        path = os.path.join(self.root, "heightmap", time.strftime("%Y%m%d-%H%M%S") + ".png")
+        await hass.async_add_executor_job(_save, path, png)
+        info.update(read_at=time.time(), path=path, grid=grid)
+        self.info, self.png = info, png
+        _LOGGER.info("height map: range %.3f mm, %d suspicious points", info["range_mm"], len(info["outliers"]))
+        self.hub.height_map_ready(info, announce)
+
+
+def _save(path, data):
+    d = os.path.dirname(path)
+    os.makedirs(d, 0o755, True)
+    files = sorted(n for n in os.listdir(d) if n.endswith(".png"))
+    for old in files[:-20]:
+        os.remove(os.path.join(d, old))
+    with open(path, "wb") as f:
+        f.write(data)

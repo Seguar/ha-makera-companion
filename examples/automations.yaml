@@ -1,0 +1,70 @@
+# Example automations for Makera Companion. Copy what you need into automations.yaml (or the
+# automation editor, YAML mode) and replace the notify / telegram targets with your own.
+# All of them listen to the job event entity: event.makera_z1p_job, whose attribute
+# event_type is one of: started, tool_change, tool_done, alarm, finished, lost, timelapse,
+# height_map.
+
+# 1. A phone notification when a job starts, needs a tool, ends or stops with an alarm.
+- alias: Makera – job notifications
+  mode: queued
+  triggers:
+    - trigger: state
+      entity_id: event.makera_z1p_job
+      not_to: [unavailable, unknown]
+  conditions:
+    - condition: template
+      value_template: >
+        {{ trigger.to_state.attributes.event_type in
+           ['started', 'tool_change', 'finished', 'alarm', 'lost'] }}
+  actions:
+    - variables:
+        kind: "{{ trigger.to_state.attributes.event_type }}"
+        tool: "{{ states('sensor.makera_z1p_tool_wanted') }}"
+        file: "{{ states('sensor.makera_z1p_job_file') }}"
+    - action: notify.notify            # e.g. notify.mobile_app_<your_phone>
+      data:
+        title: CNC
+        message: >
+          {% if kind == 'started' %}Job started{{ ': ' ~ file if file not in ['unknown', 'unavailable'] else '' }}
+          {% elif kind == 'tool_change' %}Change the tool{{ ' to ' ~ tool if tool not in ['unknown', 'unavailable'] else '' }}
+          {% elif kind == 'finished' %}Job done in {{ trigger.to_state.attributes.duration_min | round(0) }} min
+          {% elif kind == 'alarm' %}Alarm: {{ states('sensor.makera_z1p_halt_reason') }}
+          {% else %}The machine dropped off the network during the job{% endif %}
+
+# 2. Send the job's timelapse video (needs the timelapse option and the Telegram bot
+#    integration; /media must be in allowlist_external_dirs).
+- alias: Makera – timelapse to Telegram
+  triggers:
+    - trigger: state
+      entity_id: event.makera_z1p_job
+      not_to: [unavailable, unknown]
+  conditions:
+    - condition: template
+      value_template: "{{ trigger.to_state.attributes.event_type == 'timelapse' }}"
+  actions:
+    - action: telegram_bot.send_video
+      data:
+        target: 123456789               # your chat id
+        file: "{{ trigger.to_state.attributes.path }}"
+        caption: CNC job timelapse
+
+# 3. Send the auto-leveling height map once the machine has probed the job's area, with a
+#    warning when some points look like bad probe touches (needs the controls option).
+- alias: Makera – height map to Telegram
+  triggers:
+    - trigger: state
+      entity_id: event.makera_z1p_job
+      not_to: [unavailable, unknown]
+  conditions:
+    - condition: template
+      value_template: "{{ trigger.to_state.attributes.event_type == 'height_map' }}"
+  actions:
+    - action: telegram_bot.send_photo
+      data:
+        target: 123456789
+        file: "{{ trigger.to_state.attributes.path }}"
+        caption: >
+          Height map, range {{ '%.3f' | format(trigger.to_state.attributes.range_mm | float(0)) }} mm
+          {%- if trigger.to_state.attributes.outliers | int(0) > 0 %}
+          ⚠️ {{ trigger.to_state.attributes.outliers }} suspicious points: check the probe tip and the board
+          {%- endif %}

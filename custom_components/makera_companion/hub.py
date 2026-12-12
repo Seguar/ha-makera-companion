@@ -1,0 +1,323 @@
+"""The hub: one per config entry. Listens to the UDP beacon, runs the job tracker, stores the
+counters, and tells the entities when something changed."""
+import asyncio
+import logging
+import socket
+import time
+from datetime import datetime, timedelta, timezone
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+
+from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
+                    CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, SIGNAL_EVENT,
+                    SIGNAL_UPDATE, STORAGE_VERSION)
+from .jobs import Tracker
+from .protocol import CONTROL_PORT, UDP_PORT, parse_beacon
+from .controls import Controls
+from .manual import Manual
+from .jobinfo import JobInfo
+from .heightmap import HeightMap
+from .tier2 import Tier2Poller
+from .timelapse import Timelapse, Z1Timelapse
+
+_LOGGER = logging.getLogger(__name__)
+SLOW_KEYS = ("last_seen", "job_elapsed", "run_hours")   # refreshed once a minute, not at 2 Hz
+CHECKPOINT_S = 60
+
+
+def iso_dt(t):
+    return None if not t else datetime.fromtimestamp(t, timezone.utc)
+
+
+def iso(t):
+    return None if not t else iso_dt(t).isoformat(timespec="seconds")
+
+
+def make_socket():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.setblocking(False)
+        sock.bind(("", UDP_PORT))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+class _Beacons(asyncio.DatagramProtocol):
+    def __init__(self, hub):
+        self.hub = hub
+
+    def datagram_received(self, data, addr):
+        b = parse_beacon(data)
+        if b and b.ip == addr[0]:
+            self.hub.on_beacon(b, time.time())
+
+
+class MakeraHub:
+    def __init__(self, hass: HomeAssistant, entry):
+        self.hass = hass
+        self.entry = entry
+        opts = {**DEFAULTS, **entry.options}
+        self.name = entry.data[CONF_NAME]
+        self.tracker = Tracker(start_s=float(opts[CONF_START_S]), end_s=float(opts[CONF_END_S]),
+                               offline_s=float(opts[CONF_OFFLINE_S]))
+        self.net_lock = asyncio.Lock()       # one TCP session to the machine at a time
+        self.camera_enabled = bool(opts[CONF_CAMERA])
+        self.controls_enabled = bool(opts[CONF_CONTROLS])
+        self.timelapse_source = opts[CONF_TIMELAPSE_SOURCE]
+        if not opts[CONF_TIMELAPSE]:
+            self.timelapse = None
+        elif self.timelapse_source == "camera":
+            self.timelapse = (Timelapse(self, max(5.0, float(opts[CONF_TIMELAPSE_S])))
+                              if self.camera_enabled else None)
+        else:
+            self.timelapse = Z1Timelapse(self)
+        self.last_timelapse = None
+        self.controls = Controls(self) if self.controls_enabled else None
+        if self.controls:
+            self.controls.lock = self.net_lock
+        self.manual = Manual(self, self.controls) if self.controls and opts[CONF_MANUAL] else None
+        self.jobinfo = JobInfo(self) if self.controls else None
+        self.heightmap = HeightMap(self) if self.controls else None
+        self.camera_feed = None
+        self.tier2_enabled = bool(opts[CONF_TIER2])
+        self.tier2 = (Tier2Poller(self, float(opts[CONF_TIER2_JOB_S]), float(opts[CONF_TIER2_IDLE_S]))
+                      if self.tier2_enabled else None)
+        self.ip = entry.data.get("ip")
+        self.port = entry.data.get("port")
+        self.status = None                  # Tier 2 parsed status line, or None
+        self.store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._transport = None
+        self.ready = False
+        self.stopped = False
+        self._last_checkpoint = time.time()
+        self._unsub = []
+        self._last_key = None
+        self._last_push = 0.0
+
+    @property
+    def signal_update(self):
+        return SIGNAL_UPDATE.format(self.entry.entry_id)
+
+    @property
+    def signal_event(self):
+        return SIGNAL_EVENT.format(self.entry.entry_id)
+
+    async def async_load(self):
+        saved = await self.store.async_load()
+        if saved and self.controls and isinstance(saved.get("controls"), dict):
+            c = saved["controls"]
+            rpm, until = c.get("paused_rpm"), c.get("pause_pending_until")
+            self.controls.paused_rpm = rpm if isinstance(rpm, int) and 1000 <= rpm <= 13000 else None
+            self.controls.pause_pending_until = float(until) if isinstance(until, (int, float)) else 0.0
+        if saved and self.jobinfo:
+            self.jobinfo.restore(saved.get("jobinfo"))
+        if saved and isinstance(saved.get("last_timelapse"), str):
+            self.last_timelapse = saved["last_timelapse"]
+        if saved:
+            try:
+                self.tracker.restore(saved["tracker"], time.time(), saved["saved_at"])
+            except (KeyError, TypeError, ValueError) as err:
+                _LOGGER.warning("ignoring stored state: %s", err)
+
+    async def async_listen(self):
+        """Bind the beacon socket. Beacons are ignored until async_start (entities ready)."""
+        try:
+            self._transport = await self._listen()
+        except OSError as err:
+            raise ConfigEntryNotReady(f"cannot listen on UDP {UDP_PORT}: {err}") from err
+
+    async def _listen(self):
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(lambda: _Beacons(self), sock=make_socket())
+        return transport
+
+    async def async_start(self):
+        self.ready = True
+        self._unsub.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=1)))
+        if self.tier2:
+            self.tier2.start()
+        if self.controls:
+            self.controls.start()
+        if self.timelapse and self.tracker.job_active:
+            self.timelapse.on_event("started")      # job resumed after a restart: new frame set
+        if self.heightmap:
+            self.heightmap.start()
+        if self.jobinfo and self.tracker.job_active and not self.jobinfo.file:
+            self.jobinfo.on_event("started")        # job running since before a restart
+
+    async def async_stop(self):
+        """Idempotent; stops Tier 2 first so nothing connects once unloading has begun."""
+        if self.stopped:
+            return
+        self.stopped = True
+        self.ready = False
+        if self.tier2:
+            await self.tier2.stop()
+        if self.controls:
+            await self.controls.stop()
+        if self.timelapse:
+            await self.timelapse.stop()
+        if self.jobinfo:
+            await self.jobinfo.stop()
+        if self.heightmap:
+            await self.heightmap.stop()
+        for u in self._unsub:
+            u()
+        self._unsub.clear()
+        if self._transport:
+            self._transport.close()
+            self._transport = None
+        await self.store.async_save(self._store_data())
+
+    def controls_allowed(self):
+        """Checked right before every control connection and write."""
+        return (not self.stopped and self.controls is not None and bool(self.ip)
+                and bool(self.entry.options.get(CONF_CONTROLS, DEFAULTS[CONF_CONTROLS]))
+                and self.port == CONTROL_PORT and self.tracker.online(time.time()))
+
+    @callback
+    def timelapse_ready(self, path, frames, video_s, started):
+        if self.stopped:
+            return
+        self.last_timelapse = path
+        attrs = {"path": path, "frames": frames, "video_s": video_s, "start": iso(started)}
+        _LOGGER.info("%s: job event timelapse %s", self.name, attrs)
+        async_dispatcher_send(self.hass, self.signal_event, "timelapse", attrs)
+        self.save_soon()
+        self._push(time.time(), force=True)
+
+    @callback
+    def height_map_ready(self, info, announce):
+        if self.stopped:
+            return
+        if announce:
+            attrs = {"path": info["path"], "range_mm": info["range_mm"], "outliers": len(info["outliers"]),
+                     "start": iso(self.tracker.job_start)}
+            _LOGGER.info("%s: job event height_map %s", self.name, attrs)
+            async_dispatcher_send(self.hass, self.signal_event, "height_map", attrs)
+        self._push(time.time(), force=True)
+
+    @callback
+    def notify(self):
+        self._push(time.time(), force=True)
+
+    @callback
+    def save_soon(self):
+        self.store.async_delay_save(self._store_data, 1)
+
+    def z1_allowed(self):
+        """Z1 timelapse download: checked before every connection and every block."""
+        return (not self.stopped and isinstance(self.timelapse, Z1Timelapse) and bool(self.ip)
+                and bool(self.entry.options.get(CONF_TIMELAPSE, DEFAULTS[CONF_TIMELAPSE]))
+                and self.port == CONTROL_PORT and self.tracker.online(time.time()))
+
+    def tier2_allowed(self):
+        """Checked right before every connection and write."""
+        return (not self.stopped and self.tier2 is not None
+                and bool(self.entry.options.get(CONF_TIER2, DEFAULTS[CONF_TIER2]))
+                and self.port == CONTROL_PORT and self.tracker.online(time.time()))
+
+    # --------------------------------------------------------------- inputs
+    @callback
+    def on_beacon(self, b, now):
+        if not self.ready or b.name != self.name:
+            return
+        self.ip, self.port = b.ip, b.port
+        prev = self.tracker.state
+        events = self.tracker.beacon(b.state, now)
+        if b.state != prev:
+            _LOGGER.debug("%s: %s -> %s", self.name, prev, b.state)
+            if self.jobinfo:
+                self.jobinfo.on_state(b.state)
+            if b.state == "Pause" and self.controls and self.controls.pause_pending_until:
+                self.hass.async_create_task(self.controls.on_paused())
+            if prev in ("Run", "Pause", "Tool") or b.state in ("Run", "Pause", "Tool") or self.manual:
+                self._push(now, force=True)       # button availability follows the state
+        self._emit(events)
+        self._push(now)
+
+    @callback
+    def _tick(self, _now):
+        now = time.time()
+        events = self.tracker.tick(now)
+        self._emit(events)
+        if self.status is not None and (not self.tracker.online(now) or not (self.tier2 and self.tier2.fresh())):
+            self.status = None
+            self._push(now, force=True)
+        self._push(now)
+        if now - self._last_checkpoint >= CHECKPOINT_S:
+            self._last_checkpoint = now
+            self.hass.async_create_task(self.store.async_save(self._store_data()), eager_start=False)
+
+    @callback
+    def set_status(self, parsed):
+        if self.stopped:
+            return
+        if parsed and parsed.get("progress") and parsed.get("file_elapsed_s") and self.tracker.job_active:
+            p, el = parsed["progress"], parsed["file_elapsed_s"]
+            if 0 < p < 100:
+                parsed["eta"] = iso_dt(time.time() + el * (100 - p) / p)
+        self.status = parsed
+        self._push(time.time(), force=True)
+
+    # --------------------------------------------------------------- outputs
+    def _store_data(self):
+        data = {"saved_at": time.time(), "tracker": self.tracker.snapshot(), "last_timelapse": self.last_timelapse}
+        if self.jobinfo:
+            data["jobinfo"] = self.jobinfo.snapshot()
+        if self.controls:
+            data["controls"] = {"paused_rpm": self.controls.paused_rpm,
+                                "pause_pending_until": self.controls.pause_pending_until}
+        return data
+
+    def _emit(self, events):
+        for etype, data in events:
+            attrs = {k: (iso(v) if k in ("start", "end") else v) for k, v in data.items()}
+            _LOGGER.info("%s: job event %s %s", self.name, etype, attrs)
+            async_dispatcher_send(self.hass, self.signal_event, etype, attrs)
+            if etype in ("finished", "lost"):
+                self.status = None          # job values (progress, ETA, wanted tool) end with the job
+            if self.timelapse:
+                self.timelapse.on_event(etype, data)
+            if self.jobinfo:
+                self.jobinfo.on_event(etype)
+            if self.heightmap:
+                self.heightmap.on_event(etype)
+        if events:
+            self.store.async_delay_save(self._store_data, 1)
+
+    @callback
+    def _push(self, now, force=False):
+        doc = self.state_doc(now)
+        key = {k: v for k, v in doc.items() if k not in SLOW_KEYS}
+        if force or key != self._last_key or now - self._last_push >= 60:
+            self._last_key, self._last_push = key, now
+            async_dispatcher_send(self.hass, self.signal_update)
+
+    def state_doc(self, now=None):
+        now = now or time.time()
+        t = self.tracker
+        lj = dict(t.last_job) if t.last_job else None
+        if lj:
+            lj["start"], lj["end"] = iso(lj.get("start")), iso(lj.get("end"))
+        return {
+            "state": t.state, "online": t.online(now), "job_active": t.job_active,
+            "paused_unconfirmed": t.paused_unconfirmed(now),
+            "waiting_for_tool": t.state == "Tool", "alarm": t.state == "Alarm",
+            "job_started": iso_dt(t.job_start), "job_elapsed": t.elapsed_min(now),
+            "tool_changes": t.tool_changes if t.job_active else 0,
+            "last_job_duration": lj["duration_min"] if lj else None, "last_job": lj,
+            "run_hours": round(t.run_seconds / 3600.0, 3),
+            "last_seen": iso_dt(t.last_seen), "ip": self.ip, "last_timelapse": self.last_timelapse,
+            **(self.jobinfo.doc() if self.jobinfo else {}),
+            **(self.heightmap.doc() if self.heightmap else {}),
+        }

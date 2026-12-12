@@ -1,0 +1,326 @@
+"""Job timelapse (option 'timelapse'). Source 'z1' (default): the machine's own recording,
+downloaded after the job (Z1Timelapse, at the end). Source 'camera': frames from the built-in
+camera during the job (Timelapse, needs the camera option).
+
+During a job a frame is taken every `interval` seconds and written under
+/media/makera_companion/frames/. When the job ends, ffmpeg turns the frames into an MP4 of
+about TARGET_S seconds in /media/makera_companion/timelapse/, the frames are deleted, and the
+hub fires the job event 'timelapse' with the file path. The newest KEEP videos are kept.
+"""
+import asyncio
+import io
+import logging
+import os
+import re
+import shutil
+import time
+from datetime import datetime
+
+_LOGGER = logging.getLogger(__name__)
+
+ROOT = "/media/makera_companion"
+TARGET_S = 15            # aim for a video this long
+MIN_FPS, MAX_FPS = 4, 30
+KEEP = 10
+MIN_FRAMES = 4
+SIZE = (960, 720)        # the camera sends 1280x1024 and 640x480; scale and pad to one size
+FRAME_TIMEOUT = 8.0
+MIN_GAP = 1.0           # never grab faster than this
+
+
+def fps_for(frames: int) -> int:
+    return max(MIN_FPS, min(MAX_FPS, round(frames / TARGET_S)))
+
+
+def ffmpeg_args(binary, frames_dir, fps, out):
+    w, h = SIZE
+    return [binary, "-hide_banner", "-loglevel", "error", "-y", "-framerate", str(fps),
+            "-i", os.path.join(frames_dir, "f%05d.jpg"),
+            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-movflags", "+faststart", out]
+
+
+class Timelapse:
+    def __init__(self, hub, interval_s, root=ROOT):
+        self.hub = hub
+        self.interval_s = interval_s
+        self.root = root
+        self.task = None
+        self.frames_dir = None
+        self.count = 0
+        self.started = None
+        self.last_path = None
+
+    # called by the hub from job events
+    def on_event(self, etype, data=None):
+        if etype == "started":
+            self._begin()
+        elif etype in ("finished", "lost"):
+            self._end()
+
+    def _begin(self):
+        self._cancel()
+        self.started = time.time()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.frames_dir = os.path.join(self.root, "frames", stamp)
+        self.count = 0
+        self.task = self.hub.hass.async_create_background_task(self._capture(), "makera_companion timelapse")
+
+    def _end(self):
+        self._cancel()
+        if self.frames_dir:
+            frames_dir, started, self.frames_dir = self.frames_dir, self.started, None
+            self.hub.hass.async_create_background_task(self._encode(frames_dir, started), "makera_companion timelapse encode")
+
+    def _cancel(self):
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.task = None
+
+    async def stop(self):
+        self._cancel()
+
+    async def _grab(self):
+        feed = self.hub.camera_feed
+        if feed is None or not self.hub.tracker.online(time.time()):
+            return None
+        q = feed.subscribe()
+        try:
+            async with asyncio.timeout(FRAME_TIMEOUT):
+                return await q.get()
+        except TimeoutError:
+            return None
+        finally:
+            feed.unsubscribe(q)
+
+    async def _capture(self):
+        hass = self.hub.hass
+        await hass.async_add_executor_job(os.makedirs, self.frames_dir, 0o755, True)
+        while True:
+            t0 = time.monotonic()
+            try:
+                frame = await self._grab()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - a missed frame is not fatal
+                _LOGGER.debug("timelapse frame failed: %s", err)
+                frame = None
+            if frame:
+                self.count += 1
+                path = os.path.join(self.frames_dir, f"f{self.count:05d}.jpg")
+                await hass.async_add_executor_job(_write, path, frame)
+            await asyncio.sleep(max(MIN_GAP, self.interval_s - (time.monotonic() - t0)))
+
+    async def _encode(self, frames_dir, started):
+        hass = self.hub.hass
+        frames = await hass.async_add_executor_job(_count, frames_dir)
+        if frames < MIN_FRAMES:
+            await hass.async_add_executor_job(shutil.rmtree, frames_dir, True)
+            _LOGGER.info("timelapse skipped: only %d frames", frames)
+            return
+        binary = shutil.which("ffmpeg")
+        if not binary:
+            _LOGGER.warning("timelapse: ffmpeg not found; frames kept in %s", frames_dir)
+            return
+        out_dir = os.path.join(self.root, "timelapse")
+        await hass.async_add_executor_job(os.makedirs, out_dir, 0o755, True)
+        out = os.path.join(out_dir, os.path.basename(frames_dir) + ".mp4")
+        fps = fps_for(frames)
+        proc = await asyncio.create_subprocess_exec(*ffmpeg_args(binary, frames_dir, fps, out),
+                                                    stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.PIPE)
+        try:
+            _, err = await asyncio.wait_for(proc.communicate(), 600)
+        except asyncio.TimeoutError:
+            proc.kill()
+            _LOGGER.warning("timelapse: ffmpeg timed out; frames kept in %s", frames_dir)
+            return
+        if proc.returncode != 0 or not os.path.exists(out):
+            _LOGGER.warning("timelapse: ffmpeg failed (%s): %s; frames kept in %s",
+                            proc.returncode, err.decode(errors="replace")[-300:], frames_dir)
+            return
+        await hass.async_add_executor_job(shutil.rmtree, frames_dir, True)
+        await hass.async_add_executor_job(_prune, out_dir, KEEP)
+        self.last_path = out
+        _LOGGER.info("timelapse %s: %d frames at %d fps", out, frames, fps)
+        self.hub.timelapse_ready(out, frames, round(frames / fps, 1), started)
+
+
+def _write(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def _keep_debug(root, name, data):
+    d = os.path.join(root, "debug")
+    os.makedirs(d, 0o755, True)
+    for old in os.listdir(d):                  # keep only the latest one
+        os.remove(os.path.join(d, old))
+    with open(os.path.join(d, name), "wb") as f:
+        f.write(data)
+
+
+def _count(d):
+    try:
+        return sum(1 for n in os.listdir(d) if n.endswith(".jpg"))
+    except FileNotFoundError:
+        return 0
+
+
+def _prune(d, keep):
+    files = sorted((os.path.join(d, n) for n in os.listdir(d) if n.endswith(".mp4")), key=os.path.getmtime)
+    for p in files[:-keep]:
+        os.remove(p)
+
+
+# ------------------------------------------------------------------ Z1 recording (default source)
+SETTLE_S = 20            # let the machine close its last video segment
+SEGMENT_SLACK_S = 180    # a segment may start this long before the tracker's job start
+MAX_BYTES = 1_500_000_000
+VIDEO_RE = re.compile(r"-(\d{8}_\d{6})\.avi$")
+
+
+def pick_segments(listing, start, end, tz):
+    """[(stamp_epoch, name, size)] of /sd/videos files recorded during the job, oldest first.
+    The machine names each 5-minute segment <job file>-<local yyyymmdd_hhmmss>.avi."""
+    out = []
+    for name, size, _ in listing:
+        m = VIDEO_RE.search(name)
+        if not m:
+            continue
+        try:
+            ts = datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").replace(tzinfo=tz).timestamp()
+        except ValueError:
+            continue
+        if start - SEGMENT_SLACK_S <= ts <= end:
+            out.append((ts, name, size))
+    return sorted(out)
+
+
+def z1_ffmpeg_args(binary, list_file, step, fps, out):
+    w, h = SIZE
+    vf = (f"select='not(mod(n\\,{step}))',setpts=N/({fps}*TB),"
+          f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")
+    return [binary, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_file,
+            "-vf", vf, "-r", str(fps), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+            "-movflags", "+faststart", out]
+
+
+class Z1Timelapse:
+    """After a job, download the machine's own recording (MJPEG AVI, 1 frame/s, 5-minute
+    segments in /sd/videos), join and speed it up to an MP4 of about TARGET_S seconds."""
+
+    def __init__(self, hub, root=ROOT):
+        self.hub = hub
+        self.root = root
+        self.task = None
+        self.last_path = None
+
+    def on_event(self, etype, data=None):
+        if etype == "finished" and data and data.get("start") and data.get("end"):
+            self._cancel()
+            self.task = self.hub.hass.async_create_background_task(
+                self._run(float(data["start"]), float(data["end"])), "makera_companion z1 timelapse")
+
+    def _cancel(self):
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.task = None
+
+    async def stop(self):
+        self._cancel()
+
+    def _keep_going(self):
+        return self.hub.z1_allowed() and not self.hub.tracker.job_active
+
+    async def _run(self, start, end):
+        try:
+            await self._fetch(start, end)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - the timelapse must never break the integration
+            _LOGGER.warning("z1 timelapse failed: %s", err)
+
+    async def _fetch(self, start, end):
+        from homeassistant.util import dt as dt_util
+
+        from .client import VIDEOS_DIR, Md5Mismatch, Session
+        hass = self.hub.hass
+        await asyncio.sleep(SETTLE_S)
+        if not self._keep_going():
+            _LOGGER.info("z1 timelapse skipped: machine busy or offline")
+            return
+        async with self.hub.net_lock, Session(self.hub.ip, self.hub.z1_allowed) as s:
+            listing = await s.listing(VIDEOS_DIR)
+        segs = pick_segments(listing, start, end, dt_util.get_default_time_zone())
+        if not segs:
+            _LOGGER.info("z1 timelapse: no recording found for the job")
+            return
+        total = sum(size for _, _, size in segs)
+        if total > MAX_BYTES:
+            _LOGGER.warning("z1 timelapse skipped: %d segments, %d MB", len(segs), total // 1_000_000)
+            return
+        stamp = datetime.fromtimestamp(start).strftime("%Y%m%d-%H%M%S")
+        work = os.path.join(self.root, "z1", stamp)
+        await hass.async_add_executor_job(os.makedirs, work, 0o755, True)
+        try:
+            files, t0 = [], time.monotonic()
+            for i, (_ts, name, _size) in enumerate(segs):
+                buf = io.BytesIO()
+                try:
+                    async with self.hub.net_lock, Session(self.hub.ip, self.hub.z1_allowed) as s:
+                        await s.download(name, buf, self._keep_going)
+                except Md5Mismatch as err:
+                    data = buf.getvalue()
+                    await hass.async_add_executor_job(_keep_debug, self.root, name, data)
+                    _LOGGER.warning("z1 timelapse: %s; listed size %d, first bytes %s; copy kept in %s/debug",
+                                    err, _size, data[:16].hex(), self.root)
+                    if not (data[:4] == b"RIFF" and len(data) == _size):
+                        continue
+                data = buf.getvalue()
+                if data[:4] != b"RIFF":
+                    _LOGGER.warning("z1 timelapse: %s is not an AVI file, skipped", name)
+                    continue
+                path = os.path.join(work, f"s{i:03d}.avi")
+                await hass.async_add_executor_job(_write, path, data)
+                files.append(path)
+            _LOGGER.info("z1 timelapse: %d segments, %d MB in %.0f s", len(files), total // 1_000_000,
+                         time.monotonic() - t0)
+            if files:
+                await self._encode(work, files, start, end - segs[0][0])
+        finally:
+            await hass.async_add_executor_job(shutil.rmtree, work, True)
+
+    async def _encode(self, work, files, start, seconds):
+        hass = self.hub.hass
+        binary = shutil.which("ffmpeg")
+        if not binary:
+            _LOGGER.warning("z1 timelapse: ffmpeg not found")
+            return
+        frames = max(1, int(seconds))                    # the machine records 1 frame per second
+        fps = fps_for(frames)
+        step = max(1, round(frames / (fps * TARGET_S)))
+        list_file = os.path.join(work, "list.txt")
+        await hass.async_add_executor_job(_write, list_file,
+                                          "".join(f"file '{p}'\n" for p in files).encode())
+        out_dir = os.path.join(self.root, "timelapse")
+        await hass.async_add_executor_job(os.makedirs, out_dir, 0o755, True)
+        out = os.path.join(out_dir, datetime.fromtimestamp(start).strftime("%Y%m%d-%H%M%S") + "-z1.mp4")
+        proc = await asyncio.create_subprocess_exec(*z1_ffmpeg_args(binary, list_file, step, fps, out),
+                                                    stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.PIPE)
+        try:
+            _, err = await asyncio.wait_for(proc.communicate(), 900)
+        except asyncio.TimeoutError:
+            proc.kill()
+            _LOGGER.warning("z1 timelapse: ffmpeg timed out")
+            return
+        if proc.returncode != 0 or not os.path.exists(out):
+            _LOGGER.warning("z1 timelapse: ffmpeg failed (%s): %s", proc.returncode,
+                            err.decode(errors="replace")[-300:])
+            return
+        await hass.async_add_executor_job(_prune, out_dir, KEEP)
+        self.last_path = out
+        used = frames // step
+        _LOGGER.info("z1 timelapse %s: %d of %d frames at %d fps", out, used, frames, fps)
+        self.hub.timelapse_ready(out, used, round(used / fps, 1), start)

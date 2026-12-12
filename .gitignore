@@ -1,0 +1,6 @@
+# site-specific values (LAN addresses, credentials, HA ids) stay local
+config.json
+*.log
+__pycache__/
+.venv/
+.venv-ha/

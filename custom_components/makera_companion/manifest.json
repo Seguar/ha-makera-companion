@@ -1,0 +1,14 @@
+{
+  "domain": "makera_companion",
+  "name": "Makera Companion",
+  "codeowners": [
+    "@Seguar"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/Seguar/ha-makera-companion",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Seguar/ha-makera-companion/issues",
+  "requirements": [],
+  "version": "0.3.0"
+}

@@ -1,0 +1,24 @@
+# Example dashboard card (Manual card, YAML).
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.makera_z1p_camera
+    camera_view: auto
+    show_state: false
+  - type: tile
+    entity: sensor.makera_z1p_state
+  - type: tile
+    entity: binary_sensor.makera_z1p_job_active
+  - type: tile
+    entity: sensor.makera_z1p_job_file
+  - type: picture-entity
+    entity: image.makera_z1p_height_map
+    show_state: false
+  - type: horizontal-stack
+    cards:
+      - type: button
+        entity: button.makera_z1p_pause
+      - type: button
+        entity: button.makera_z1p_resume
+      - type: button
+        entity: button.makera_z1p_stop
