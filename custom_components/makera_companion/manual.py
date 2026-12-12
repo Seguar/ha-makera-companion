@@ -14,9 +14,10 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .client import (CONFIRM_TOOL, GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, MIN_RPM, UPLOAD_MAX,
                      UPLOAD_SUFFIXES, TransferError, safe_name)
-from .jobplan import PlanError, bounds, m495_line, origin_line
+from .jobplan import LIMIT_MM, PlanError, bounds, m495_line, origin_line
 
 _LOGGER = logging.getLogger(__name__)
+MAX_PLANS = 50
 
 MANUAL_WINDOW_S = 120          # a jog / home / park does not count as a job start
 SPINDLE_WINDOW_S = 1800        # nor does a manual spindle run, for up to this long
@@ -33,6 +34,21 @@ class Manual:
         self.selected = None
         self.spindle_on = False        # switched on by this module
         self.plans = {}                # uploaded name -> cutting area (xmin, ymin, xmax, ymax)
+
+    # ---------------------------------------------------------------- saved cutting areas
+    # Kept across restarts: 'cat' cannot read a file back on this firmware, so the area of a file
+    # uploaded earlier is only known from the upload.
+    def snapshot(self):
+        return {n: list(b) for n, b in list(self.plans.items())[-MAX_PLANS:]}
+
+    def restore(self, saved):
+        if not isinstance(saved, dict):
+            return
+        for name, box in saved.items():
+            if (safe_name(name) and isinstance(box, list) and len(box) == 4
+                    and all(isinstance(v, (int, float)) and abs(v) <= LIMIT_MM for v in box)
+                    and box[0] <= box[2] and box[1] <= box[3]):
+                self.plans[name] = tuple(float(v) for v in box)
 
     # ---------------------------------------------------------------- gating
     def idle(self):
@@ -134,7 +150,9 @@ class Manual:
             blocks = await self.controls._do(lambda s: s.upload(name, data, keep_going))
         except TransferError as err:
             raise HomeAssistantError(f"Makera: upload failed: {err}") from err
-        self.plans[name] = box
+        self.plans.pop(name, None)
+        self.plans[name] = box          # newest last; the oldest drop off after MAX_PLANS
+        self.hub.save_soon()
         if name not in self.files:
             self.files.insert(0, name)
         self.selected = name

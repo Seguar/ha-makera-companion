@@ -74,7 +74,7 @@ Notes:
   `start_job` (`name`, `leveling` default on, optional `points_x`/`points_y`, `clearance`) and
   `confirm_tool_change`. Leveling covers the extent of the file's G1/G2/G3 moves with Studio's
   defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
-  must have been uploaded with `upload_file`. Files using G91 or inches are refused. The
+  must have been uploaded with `upload_file` (the area is remembered across restarts; the machine cannot send a file back). Files using G91 or inches are refused. The
   machine still asks for the probe and each tool; someone has to change them.
 - **Restart inside a job:** a file started again within the job-end window (Idle for at least
   20 s, then a tool prompt) stays part of the same job, but its new probing is read and

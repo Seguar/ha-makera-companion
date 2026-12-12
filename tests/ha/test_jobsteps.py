@@ -207,3 +207,26 @@ async def test_stop_in_tool_ends_the_wait(hass, machine, tmp_path, case):
         else:
             assert "M490.2" not in sent
             assert sent.count("progress") == (5 if case == "still_playing" else 1)
+
+
+async def test_cutting_area_survives_a_restart(hass, machine, tmp_path):
+    """The area of an uploaded file is kept in the store ('cat' cannot read it back)."""
+    from unittest.mock import AsyncMock
+    (tmp_path / "board.cnc").write_text(GCODE)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        await call(hass, "upload_file", path=str(tmp_path / "board.cnc"))
+        await asyncio.sleep(1.2)                               # the store is written 1 s later
+        with patch("custom_components.makera_companion.hub.MakeraHub._listen", AsyncMock(return_value=None)), \
+             patch("custom_components.makera_companion.controls.Controls.start"):
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+        hub = entry.runtime_data
+        assert hub.manual.plans == {"board.cnc": (0.0, 0.0, 110.0, 170.0)}
+        hub.manual.restore({"x.cnc": [0, 0, 5000, 1], "../y.cnc": [0, 0, 1, 1], "z.cnc": [5, 0, 1, 1], "w.cnc": "no"})
+        assert list(hub.manual.plans) == ["board.cnc"]
+        beacons(hub, "Idle", 2, time.time())
+        await hass.async_block_till_done()
+        machine.lines.clear()
+        res = await call(hass, "start_job", name="board.cnc")
+        assert res["leveling"] == "buffer M495 X0Y0O0F0A110B170I5J9H5"

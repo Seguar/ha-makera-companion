@@ -121,6 +121,8 @@ class MakeraHub:
             self.controls.hold_in_tool = c.get("hold_in_tool") is True
         if saved and self.jobinfo:
             self.jobinfo.restore(saved.get("jobinfo"))
+        if saved and self.manual:
+            self.manual.restore(saved.get("plans"))
         if saved and isinstance(saved.get("last_timelapse"), str):
             self.last_timelapse = saved["last_timelapse"]
         if saved:
@@ -304,6 +306,8 @@ class MakeraHub:
             data["controls"] = {"paused_rpm": self.controls.paused_rpm,
                                 "pause_pending_until": self.controls.pause_pending_until,
                                 "hold_in_tool": self.controls.hold_in_tool}
+        if self.manual:
+            data["plans"] = self.manual.snapshot()
         return data
 
     def _emit(self, events):
