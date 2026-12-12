@@ -56,6 +56,9 @@ EVENT = ("event", "job", "Job", {"event_types": EVENT_TYPES, "icon": "mdi:cnc"})
 
 # Built-in camera (ws://<ip>:82/ws_video), on demand only; option 'camera'.
 CAMERA = ("camera", "camera", "Camera", {"icon": "mdi:cctv"})
+# Camera frame with this job's height map beside it (camera + controls options), for one
+# live message per job. Plain frame until the job's map has been read.
+JOB_VIEW = ("camera", "job_view", "Job view", {"icon": "mdi:cctv"})
 
 
 def entity_id(platform, key, prefix=OBJECT_PREFIX):

@@ -20,8 +20,10 @@ import time
 _LOGGER = logging.getLogger(__name__)
 
 OUTLIER_MM = 0.06         # a point this far from the median of its neighbours is suspicious
-POLL_S = 20               # during a job, re-read until the grid changes ...
-POLL_FOR_S = 600          # ... for at most this long after the job starts
+POLL_S = 20               # during a job, re-read the grid this often ...
+POLL_FOR_S = 900          # ... for at most this long after the job starts
+STABLE_S = 90             # the machine fills the grid row by row: it is complete when the probe
+                          # is put away (next tool change) or nothing changed for this long
 START_DELAY_S = 8         # first read after HA starts
 _NUM = r"-?\d+(?:\.\d+)?"
 
@@ -116,9 +118,26 @@ def render_png(grid, title="") -> bytes:
     return buf.getvalue()
 
 
+def compose(frame_jpeg: bytes, map_png: bytes) -> bytes:
+    """JPEG of the camera frame with the height map scaled to its height on the right."""
+    from PIL import Image
+
+    frame = Image.open(io.BytesIO(frame_jpeg)).convert("RGB")
+    hm = Image.open(io.BytesIO(map_png)).convert("RGB")
+    h = frame.height
+    hm = hm.resize((max(1, round(hm.width * h / hm.height)), h), Image.LANCZOS)
+    out = Image.new("RGB", (frame.width + hm.width, h), (255, 255, 255))
+    out.paste(frame, (0, 0))
+    out.paste(hm, (frame.width, 0))
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
 class HeightMap:
-    """Reads the grid once at start-up (idle) and, during a job, until the machine has probed a
-    new one; then saves a PNG, updates the entities and fires the job event 'height_map'."""
+    """Reads the grid once at start-up (idle) and, during a job, while the machine probes a new
+    one. Each change updates the PNG and the entities; when the grid is complete (the probe is put
+    away, it stopped changing, or the job ended) the job event 'height_map' fires once."""
 
     def __init__(self, hub, root="/media/makera_companion"):
         self.hub = hub
@@ -127,6 +146,16 @@ class HeightMap:
         self.info = None          # summary() + read_at + path
         self.png = None
         self.task = None
+        self._probe_done = asyncio.Event()
+        self._probing = False     # the grid changed during this job: a tool change ends the probing
+
+    def for_job(self):
+        """The PNG if it was read during the running job (or the last one, once it ended)."""
+        if not self.info or self.png is None:
+            return None
+        t = self.hub.tracker
+        start = t.job_start if t.job_active else (t.last_job or {}).get("start")
+        return self.png if start and self.info["read_at"] >= start else None
 
     def doc(self):
         return {"height_map_range": self.info["range_mm"] if self.info else None, "height_map": self.info}
@@ -134,6 +163,8 @@ class HeightMap:
     def on_event(self, etype):
         if etype == "started":
             self._spawn(self._poll_job())
+        elif etype == "tool_change" and self._probing:
+            self._probe_done.set()
 
     def start(self):
         if self.grid is None:
@@ -166,17 +197,30 @@ class HeightMap:
 
     async def _poll_job(self):
         deadline = time.time() + POLL_FOR_S
-        while time.time() < deadline and self.hub.tracker.job_active:
-            try:
-                grid = await self._read()
-                if grid and grid != self.grid:
-                    await self._store(grid, announce=True)
-                    return
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:  # noqa: BLE001 - e.g. busy while probing; try again
-                _LOGGER.debug("height map read failed: %s", err)
-            await asyncio.sleep(POLL_S)
+        before, last, changed_at = self.grid, None, 0.0
+        self._probe_done.clear()
+        self._probing = False
+        try:
+            while time.time() < deadline and self.hub.tracker.job_active:
+                try:
+                    grid = await self._read()
+                    if grid and grid != before and grid != last:
+                        last, changed_at, self._probing = grid, time.time(), True
+                        await self._store(grid, announce=False)      # progress in HA, no message yet
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:  # noqa: BLE001 - e.g. busy while probing; try again
+                    _LOGGER.debug("height map read failed: %s", err)
+                if last is not None and (self._probe_done.is_set() or time.time() - changed_at >= STABLE_S):
+                    break
+                try:
+                    await asyncio.wait_for(self._probe_done.wait(), POLL_S)   # one more read, then done
+                except TimeoutError:
+                    pass
+            if last is not None and self.info is not None:
+                self.hub.height_map_ready(self.info, True)
+        finally:
+            self._probing = False
 
     async def _store(self, grid, announce):
         hass = self.hub.hass

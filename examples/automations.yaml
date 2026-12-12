@@ -50,6 +50,8 @@
 
 # 3. Send the auto-leveling height map once the machine has probed the job's area, with a
 #    warning when some points look like bad probe touches (needs the controls option).
+#    For one live message per job instead, snapshot camera.makera_z1p_job_view (camera frame
+#    with the job's map beside it) into that message and refresh it on this event.
 - alias: Makera – height map to Telegram
   triggers:
     - trigger: state

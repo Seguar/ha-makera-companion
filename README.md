@@ -52,9 +52,14 @@ Notes:
   needs *Controls*.
 - **Control-box fan:** the firmware keeps it at least at 20 % + 2.5 % per °C above 20 °C
   (`temperatureswitch.power` in the machine's config), so lower settings come back up.
-- **Height map:** the grid is read once at start-up and, during a job, every 20 s until the
-  machine has probed the job's area. A point more than 0.06 mm from the median of its
-  neighbours is marked as suspicious (usually dust or a burr under the probe).
+- **Height map:** the grid is read once at start-up and, during a job, every 20 s while the
+  machine probes the job's area (it fills the grid row by row). The image and sensor follow
+  each row; the job event `height_map` fires once the grid is complete: at the next tool
+  change, after 90 s without changes, or when the job ends. A point more than 0.06 mm from
+  the median of its neighbours is marked as suspicious (usually dust or a burr under the probe).
+- **Job view:** `camera.makera_z1p_job_view` snapshots are the camera frame with the running
+  (or last) job's height map beside it, so one Telegram message can carry both. Before the
+  job's map is read it is the plain frame; its live stream is the plain camera.
 
 ## Entities
 
@@ -67,6 +72,7 @@ Notes:
 | `sensor.makera_z1p_run_hours`, `_last_seen`, `_last_timelapse`, `_ip` | diagnostics |
 | `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map |
 | `camera.makera_z1p_camera` | camera option |
+| `camera.makera_z1p_job_view` | camera + controls options |
 | `button.makera_z1p_pause` / `_resume` / `_stop` | controls; available only when the action fits the state |
 | `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |

@@ -15,8 +15,9 @@ from aiohttp import web
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .entities import CAMERA
+from .entities import CAMERA, JOB_VIEW
 from .entity import MakeraEntity
+from .heightmap import compose
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,8 +111,10 @@ class CameraFeed:
 async def async_setup_entry(hass, entry, async_add_entities):
     hub = entry.runtime_data
     if hub.camera_enabled:
-        p, k, n, x = CAMERA
-        async_add_entities([MakeraCamera(hub, p, k, n, x)])
+        entities = [MakeraCamera(hub, *CAMERA)]
+        if hub.heightmap:
+            entities.append(MakeraJobView(hub, *JOB_VIEW))
+        async_add_entities(entities)
 
 
 class MakeraCamera(MakeraEntity, Camera):
@@ -122,16 +125,23 @@ class MakeraCamera(MakeraEntity, Camera):
         MakeraEntity.__init__(self, hub, platform, key, name, extra)
         Camera.__init__(self)
         self.content_type = "image/jpeg"
-        self.feed = None
+        self._own_feed = None
+
+    @property
+    def feed(self):
+        return self._own_feed
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        self.feed = CameraFeed(self.hass, async_get_clientsession(self.hass), self._url)
-        self.hub.camera_feed = self.feed
+        self._start_feed()
+
+    def _start_feed(self):
+        self._own_feed = CameraFeed(self.hass, async_get_clientsession(self.hass), self._url)
+        self.hub.camera_feed = self._own_feed
 
     async def async_will_remove_from_hass(self):
-        if self.feed:
-            await self.feed.stop()
+        if self._own_feed:
+            await self._own_feed.stop()
 
     def _url(self):
         return camera_url(self.hub.ip) if self.hub.ip and self.hub.tracker.online(time.time()) else None
@@ -175,3 +185,26 @@ class MakeraCamera(MakeraEntity, Camera):
         finally:
             self.feed.unsubscribe(q)
         return response
+
+
+class MakeraJobView(MakeraCamera):
+    """Snapshots: the shared camera frame with this job's height map beside it. The MJPEG
+    stream stays the plain camera."""
+
+    @property
+    def feed(self):
+        return self.hub.camera_feed
+
+    def _start_feed(self):
+        pass                                  # the main camera owns the feed
+
+    async def async_camera_image(self, width=None, height=None):
+        frame = await super().async_camera_image(width, height)
+        png = self.hub.heightmap.for_job() if self.hub.heightmap else None
+        if not frame or png is None:
+            return frame
+        try:
+            return await self.hass.async_add_executor_job(compose, frame, png)
+        except (OSError, ValueError) as err:
+            _LOGGER.debug("job view: compose failed: %s", err)
+            return frame
