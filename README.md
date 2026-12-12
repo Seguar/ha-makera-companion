@@ -8,14 +8,28 @@ made by or affiliated with Makera.
 - The built-in camera, and a timelapse video of every job.
 - Optional controls: pause, resume and stop a job; work light, fans, external output (for
   example a dust collector) and the machine's auto modes.
-- Optional job details: the file being played, the tool the machine asks for, and the
-  auto-leveling height map with a warning when some probe points look wrong.
+- Optional job details: the file being played, the tool the machine asks for (by name), a
+  monitor that draws the toolpath and follows the cut, and the auto-leveling height map with
+  a warning when some probe points look wrong.
 - Optional manual control (advanced): jog, home, park, spindle and starting a file from the
   machine's SD card; services to upload a file, set the work origin, start it with Z probe +
   auto-leveling and confirm a manual tool change, so an automation or agent can run a job.
 
 Tested on a Z1 Pro with Home Assistant 2026.2 to 2026.12. The Z1 should work the same way but
 has not been tested.
+
+![The monitor following a job: cuts done in blue, the spindle as a red ring](docs/images/monitor.gif)
+
+*The monitor (`image.makera_z1p_monitor`) following a job, here the two-tool demo file
+[`docs/images/demo.cnc`](docs/images/demo.cnc).*
+
+![Job view: camera frame, monitor and height map in one picture](docs/images/job_view.jpg)
+
+*The job view (`camera.makera_z1p_job_view`): the camera frame, the monitor and the job's
+height map in one picture, as it goes to Telegram and into each camera-timelapse frame. The
+map is a real 9 × 5 grid with a 0.09 mm step added at four points, to show what the step check
+marks. All pictures come from the integration's own drawing code via
+[`docs/images/make_images.py`](docs/images/make_images.py).*
 
 ## Install
 
@@ -121,6 +135,56 @@ Notes:
 How a job is detected: the machine is busy (Run, Tool, Hold, Pause, Wait or Home) for 30 s
 without a break, or asks for a tool; it ends after 3 min of Idle, Sleep or Alarm (at once when
 the file has ended or was stopped, see above). Both times are options.
+
+## Running jobs from an AI agent (MCP)
+
+Home Assistant's built-in **Model Context Protocol Server** integration (Settings → Devices &
+services → Add integration → *Model Context Protocol Server*) lets an AI agent such as Claude
+Code use Home Assistant as a tool server, at `http://<home-assistant>:8123/mcp_server/sse` with
+a long-lived access token. On Home Assistant 2026.12 it offers `search_actions` and
+`call_action`, so the agent finds and calls this integration's services directly, and it reads
+the entities like any other state:
+
+| The agent wants to | It calls or reads |
+|---|---|
+| put a G-code file on the machine | `makera_companion.upload_file` with `content` (the G-code text) and `name`; the answer is the file's cutting area |
+| set where the job sits on the stock | `makera_companion.set_work_origin` (`x`, `y` at the current position) |
+| start it with Z probe and auto-leveling over that area | `makera_companion.start_job` (`name`, `leveling`) |
+| know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`) |
+| judge the probing | `sensor.makera_z1p_height_map_range` (attributes `grid`, `noise_mm`, `step_mm`, `noisy`) |
+| say the tool is in | `makera_companion.confirm_tool_change` |
+| stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |
+
+The same services work from an automation, a script or the REST API. The limits stay the same
+for an agent: the services need the *Manual control* option, start only while the machine is
+idle, and someone still has to fit the probe and every tool. An uploaded file is a program
+that moves the machine, so let an agent start jobs only when you would start that file
+yourself, and keep *Manual control* off if an agent should only watch.
+
+## How I use it
+
+My jobs are mostly PCBs (FR4 and Rogers) and test coupons, and the agent does the paperwork:
+
+1. **Design to G-code.** The board comes from KiCad, through a script that writes checked
+   isolation, drill and outline files, then Makera Studio's CAM; test coupons are G-code
+   written by a small Python generator. Either way the file carries its tool list, so Home
+   Assistant can name each tool.
+2. **Upload and start.** The agent uploads the file with `upload_file`, checks the cutting
+   area it gets back against the stock, and starts it with `start_job` and leveling.
+3. **Probe.** The machine asks for the 3D probe, and Telegram names it (`T0: 3D probe`). After
+   probing, the height map goes into the job's Telegram message. With the *height-map gate*
+   on, a noisy map or a step (dust or a burr under the probe) pauses the job before the
+   first cut; I clean the board and start again.
+4. **Tools.** At each tool prompt Telegram names the bit to fit. I fit it and press the
+   machine's button (or the agent calls `confirm_tool_change` when I tell it the bit is in).
+5. **Cut.** One Telegram message per job follows it: state, progress, the job view photo,
+   and Pause / Stop / Emergency stop buttons.
+6. **End.** The job closes as soon as the file ends; the message becomes the summary and is
+   replaced by the camera timelapse, whose frames carry the monitor and the height map.
+
+The Telegram side is a set of Home Assistant automations on top of the entities and the
+`event.makera_z1p_job` events; [`examples/automations.yaml`](examples/automations.yaml) has
+simpler ones to start from.
 
 ## Automations
 

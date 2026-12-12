@@ -89,8 +89,10 @@ def parse_toolpath(text: str):
         else:
             nx = None if x is None else x + vals.get("X", 0.0)
             ny = None if y is None else y + vals.get("Y", 0.0)
-        if x is not None and y is not None and nx is not None and ny is not None and (nx, ny) != (x, y):
-            if motion in (2, 3) and plane == 17:
+        arc = motion in (2, 3) and plane == 17
+        full_circle = arc and (vals.get("I") or vals.get("J"))     # same start and end, I/J given
+        if x is not None and y is not None and nx is not None and ny is not None and ((nx, ny) != (x, y) or full_circle):
+            if arc:
                 pts = _arc(x, y, nx, ny, vals, motion == 2)
                 for (ax, ay), (bx, by) in zip(pts, pts[1:]):
                     segs.append((idx, CUT, ax, ay, bx, by))

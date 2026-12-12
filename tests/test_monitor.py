@@ -33,6 +33,16 @@ class Toolpath(unittest.TestCase):
         self.assertEqual(tp["box"], (70.0, 60.0, 71.0, 61.0))
         self.assertEqual(sum(1 for s in tp["segs"] if s[1] == M.RAPID), 0)   # first position unknown
 
+    def test_full_circle(self):
+        tp = M.parse_toolpath("G90\nG0 X11 Y10\nG1 Z-0.1\nG3 X11 Y10 I-1 J0 F300\nG2 X11 Y10 I-1 J0\n")
+        for line in (4, 5):
+            arc = [s for s in tp["segs"] if s[0] == line]
+            self.assertGreater(len(arc), 10)
+            for s in arc:                               # on the circle around (10, 10), radius 1
+                self.assertAlmostEqual(((s[4] - 10) ** 2 + (s[5] - 10) ** 2) ** 0.5, 1.0, places=6)
+        for got, want in zip(tp["box"], (9.0, 9.0, 11.0, 11.0)):     # chords of 0.5 mm
+            self.assertAlmostEqual(got, want, delta=0.05)
+
     def test_arcs_ij_and_r(self):
         tp = M.parse_toolpath("G90\nG0 X10 Y0\nG3 X0 Y10 I-10 J0\nG2 X10 Y0 R10\n")
         arc1 = [s for s in tp["segs"] if s[0] == 3]
