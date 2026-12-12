@@ -53,7 +53,10 @@ class Toolpath(unittest.TestCase):
         self.assertIsNone(M.parse_toolpath("G0 Z5\nM3 S1000\nM30\n"))
 
     def test_render_marks_progress(self):
-        from PIL import Image
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("no Pillow")
         tp = M.parse_toolpath(PROBE_SPOT)
 
         def blue(png):
