@@ -8,7 +8,7 @@ from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 
-from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
+from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MAP_GATE, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
                     CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, TIMELAPSE_SOURCES)
 from .entity import model_of
 from .hub import make_socket
@@ -93,6 +93,7 @@ class MakeraOptionsFlow(OptionsFlow):
             data[CONF_MANUAL] = bool(advanced.get(CONF_MANUAL, o[CONF_MANUAL]))
             if not data.get(CONF_CONTROLS):
                 data[CONF_MANUAL] = False               # manual control needs the controls
+                data[CONF_MAP_GATE] = False             # so does the height-map gate
             return self.async_create_entry(data=data)
         schema = vol.Schema({
             vol.Required(CONF_START_S, default=o[CONF_START_S]): vol.All(int, vol.Range(min=5, max=600)),
@@ -103,6 +104,7 @@ class MakeraOptionsFlow(OptionsFlow):
             vol.Required(CONF_TIMELAPSE_SOURCE, default=o[CONF_TIMELAPSE_SOURCE]): vol.In(TIMELAPSE_SOURCES),
             vol.Required(CONF_TIMELAPSE_S, default=o[CONF_TIMELAPSE_S]): vol.All(int, vol.Range(min=5, max=600)),
             vol.Required(CONF_CONTROLS, default=o[CONF_CONTROLS]): bool,
+            vol.Required(CONF_MAP_GATE, default=o[CONF_MAP_GATE]): bool,
             vol.Required(CONF_TIER2, default=o[CONF_TIER2]): bool,
             vol.Required(CONF_TIER2_JOB_S, default=o[CONF_TIER2_JOB_S]): vol.All(int, vol.Range(min=5, max=600)),
             vol.Required(CONF_TIER2_IDLE_S, default=o[CONF_TIER2_IDLE_S]): vol.All(int, vol.Range(min=10, max=3600)),

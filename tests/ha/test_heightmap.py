@@ -168,3 +168,77 @@ async def test_job_view(hass, socket_enabled):
     assert hm.for_job() is hm.png                  # the summary message still shows the job's map
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+def _grid_text(z, xs, ys):
+    rows = [f"{y:10.4f}|" + "".join(f"{v:10.4f}" for v in z[i]) for i, y in reversed(list(enumerate(ys)))]
+    return "\n".join(rows + ["           -----+-----", " ".join(f"{x:.4f}" for x in xs)]) + "\n"
+
+
+XS, YS = [0.0, 9.1, 18.3, 27.4], [0.0, 8.7, 17.4]
+NOISY = _grid_text([[0.05 * (-1) ** (i + j) for i in range(4)] for j in range(3)], XS, YS)
+
+
+def test_noise_metric():
+    flat = HM.parse_grid(_grid_text([[0.01 * i - 0.004 * j for i in range(4)] for j in range(3)], XS, YS))
+    bowl = HM.parse_grid(_grid_text([[0.002 * (i - 1.5) ** 2 + 0.001 * (j - 1) ** 2 for i in range(4)] for j in range(3)], XS, YS))
+    noisy = HM.parse_grid(NOISY)
+    assert HM.noise(flat) < 0.005 and HM.noise(bowl) < 0.005
+    assert HM.noise(noisy) > 0.05
+    s = HM.summary(noisy)
+    assert s["noisy"] and not HM.summary(flat)["noisy"]
+    assert HM.noise({"x": [0], "y": [0], "z": [[0.1]]}) is None
+
+
+async def _gate_setup(hass, machine, gate):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from unittest.mock import AsyncMock
+    from custom_components.makera_companion.const import CONF_CONTROLS, CONF_MAP_GATE, CONF_NAME, DOMAIN
+    from test_controls import NAME
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=NAME, data={CONF_NAME: NAME, "ip": None, "port": None},
+                            options={CONF_CONTROLS: True, CONF_MAP_GATE: gate})
+    entry.add_to_hass(hass)
+    with patch("custom_components.makera_companion.hub.MakeraHub._listen", AsyncMock(return_value=None)), \
+         patch("custom_components.makera_companion.controls.Controls.start"):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry, entry.runtime_data
+
+
+@pytest.mark.parametrize("gate", [True, False])
+async def test_noisy_map_gate(hass, machine, tmp_path, gate):
+    """Noisy map completed at the tool change after probing: with the gate, 'suspend' while in
+    Tool, then Resume is a plain 'resume' (no spindle start). Without it: event only."""
+    with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(HM, "POLL_S", 0.1), \
+         patch.object(HM, "START_DELAY_S", 0):
+        entry, hub = await _gate_setup(hass, machine, gate)
+        hub.heightmap.root = str(tmp_path)
+        events = []
+        async_dispatcher_connect(hass, hub.signal_event, callback(lambda et, a: events.append((et, a))))
+        t = beacons(hub, "Idle", 2, time.time())
+        hub.heightmap.start()
+        assert await wait_for(lambda: hub.heightmap.info is not None)
+        machine.grid = NOISY
+        machine.state = "Run"
+        t = beacons(hub, "Run", 40, t)
+        assert await wait_for(lambda: hub.heightmap.info["grid"]["z"][0][0] == pytest.approx(0.05))
+        machine.state = "Tool"
+        t = beacons(hub, "Tool", 2, t)
+        hub.heightmap.on_event("tool_change")      # the probe is put away: map complete
+        assert await wait_for(lambda: any(e == "height_map" for e, _ in events))
+        hm = [a for e, a in events if e == "height_map"][0]
+        assert hm["noisy"] and hm["noise_mm"] > 0.02 and hm["held"] is gate
+        sent = machine.sent()
+        assert ("suspend" in sent) is gate
+        if gate:
+            assert hub.controls.hold_in_tool and hub.controls.paused_rpm is None
+            machine.state = "Pause"                 # the user pressed the button for the cutter
+            beacons(hub, "Pause", 2, t)
+            await hass.async_block_till_done()
+            before = len(machine.sent())
+            await hub.controls.resume()
+            after = machine.sent()[before:]
+            assert "resume" in after and not any(c.startswith("M3") or c.startswith("G4") for c in after)
+            assert not hub.controls.hold_in_tool
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

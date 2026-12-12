@@ -31,6 +31,7 @@ class Controls:
         self.updated = 0.0
         self.pause_pending_until = 0.0
         self.paused_rpm = None
+        self.hold_in_tool = False   # suspended by the height-map gate during a tool change
         self.task = None
 
     # ---------------------------------------------------------------- gating
@@ -114,6 +115,30 @@ class Controls:
         if self.hub.tracker.state == "Pause":
             self.hub.hass.async_create_task(self.on_paused())
 
+    async def hold_for_map(self):
+        """Height-map gate: suspend the job (Run, or Tool right after probing). Returns True if
+        'suspend' was sent. In Tool the spindle is already off; after that hold, resume is a
+        plain 'resume' because the program restarts the spindle after its tool change."""
+        t = self.hub.tracker
+        if not (self.allowed() and t.job_active and t.state in ("Run", "Tool")):
+            return False
+        in_tool = t.state == "Tool"
+
+        async def seq(s):
+            st = await s.status() or {}
+            rpm = int(st.get("spindle_target") or st.get("spindle_rpm") or 0)
+            self.paused_rpm = rpm if not in_tool and MIN_RPM <= rpm <= MAX_RPM else None
+            await s.command("suspend")
+        await self._do(seq)
+        self.hold_in_tool = in_tool
+        self.pause_pending_until = time.time() + PAUSE_WAIT_S
+        t.hold(time.time() + PAUSE_HOLD_S)
+        self.hub.save_soon()
+        _LOGGER.warning("height map is noise: job suspended (%s)", "in tool change" if in_tool else "while running")
+        if t.state == "Pause":
+            self.hub.hass.async_create_task(self.on_paused())
+        return True
+
     async def on_paused(self):
         """Called by the hub when the beacon reports Pause after a pause request."""
         if time.time() > self.pause_pending_until:
@@ -134,7 +159,7 @@ class Controls:
             st = await s.status() or {}
             running = (st.get("spindle_rpm") or 0) >= MIN_RPM
             rpm = self.paused_rpm or int(st.get("spindle_target") or 0)
-            if not running:
+            if not running and not self.hold_in_tool:
                 if not MIN_RPM <= rpm <= MAX_RPM:
                     raise HomeAssistantError("Makera: spindle speed before the pause is unknown; resume in Makera Studio")
                 await s.spindle_on(rpm)
@@ -142,6 +167,7 @@ class Controls:
             await s.command("resume")
         await self._do(seq)
         self.paused_rpm = None
+        self.hold_in_tool = False
         self.hub.save_soon()
         _LOGGER.info("resume sent")
 
@@ -152,6 +178,7 @@ class Controls:
         self.hub.tracker.hold(0.0)
         self.pause_pending_until = 0.0
         self.paused_rpm = None
+        self.hold_in_tool = False
         _LOGGER.info("abort sent")
 
     # The firmware applies an M-code a moment after it arrives, so a diagnose read in the same

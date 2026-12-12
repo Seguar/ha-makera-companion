@@ -41,6 +41,7 @@ names must come from the machine's own file list, and there is no way to send fr
 | Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
 | Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
 | Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`). Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. |
+| Height-map gate | With Controls: `suspend` once, when the job's probed height map is noise (see below). Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
 | Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. |
 | Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
 
@@ -57,6 +58,15 @@ Notes:
   each row; the job event `height_map` fires once the grid is complete: at the next tool
   change, after 90 s without changes, or when the job ends. A point more than 0.06 mm from
   the median of its neighbours is marked as suspicious (usually dust or a burr under the probe).
+- **Noisy height map / gate:** the map's `noise_mm` is the mean distance of each point from the
+  mean of its direct neighbours. A tilted or bowed board stays under 0.005 mm; probe touches that
+  scatter (chips, dust, a bad probe contact) score 0.05 mm, and leveling with such a map drives the
+  cutter up and down by about as much. Above 0.02 mm the map is marked `noisy`, its PNG says so,
+  and the `height_map` event carries `noisy: true`. With the **height-map gate** option (needs
+  Controls, off by default) HA also sends `suspend` when that happens, normally while the machine
+  waits in Tool for the cutter after probing. While suspended, the machine's button does nothing;
+  Stop cancels the job, Resume returns the machine to the tool-change wait (event attribute
+  `held: true`). Untested on a real machine so far.
 - **Job view:** `camera.makera_z1p_job_view` snapshots are the camera frame with the running
   (or last) job's height map next to it (under the frame when the map is wider than tall), so
   one Telegram message can carry both. Before the

@@ -7,12 +7,12 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
+from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MAP_GATE, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
                     CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, SIGNAL_EVENT,
                     SIGNAL_UPDATE, STORAGE_VERSION)
 from .jobs import Tracker
@@ -118,6 +118,7 @@ class MakeraHub:
             rpm, until = c.get("paused_rpm"), c.get("pause_pending_until")
             self.controls.paused_rpm = rpm if isinstance(rpm, int) and 1000 <= rpm <= 13000 else None
             self.controls.pause_pending_until = float(until) if isinstance(until, (int, float)) else 0.0
+            self.controls.hold_in_tool = c.get("hold_in_tool") is True
         if saved and self.jobinfo:
             self.jobinfo.restore(saved.get("jobinfo"))
         if saved and isinstance(saved.get("last_timelapse"), str):
@@ -200,10 +201,32 @@ class MakeraHub:
         if self.stopped:
             return
         if announce:
-            attrs = {"path": info["path"], "range_mm": info["range_mm"], "outliers": len(info["outliers"]),
-                     "start": iso(self.tracker.job_start)}
-            _LOGGER.info("%s: job event height_map %s", self.name, attrs)
-            async_dispatcher_send(self.hass, self.signal_event, "height_map", attrs)
+            if info.get("noisy") and self.map_gate_enabled():
+                self.hass.async_create_task(self._gate(info))   # the event follows the hold attempt
+            else:
+                self._announce_map(info, held=False)
+        self._push(time.time(), force=True)
+
+    def map_gate_enabled(self):
+        return bool(self.controls and self.entry.options.get(CONF_MAP_GATE, DEFAULTS[CONF_MAP_GATE]))
+
+    async def _gate(self, info):
+        held = False
+        try:
+            held = await self.controls.hold_for_map()
+        except HomeAssistantError as err:
+            _LOGGER.error("%s: height map is noise, but the suspend failed: %s", self.name, err)
+        self._announce_map(info, held=held)
+
+    @callback
+    def _announce_map(self, info, held):
+        if self.stopped:
+            return
+        attrs = {"path": info["path"], "range_mm": info["range_mm"], "outliers": len(info["outliers"]),
+                 "noise_mm": info.get("noise_mm"), "noisy": bool(info.get("noisy")), "held": held,
+                 "start": iso(self.tracker.job_start)}
+        _LOGGER.info("%s: job event height_map %s", self.name, attrs)
+        async_dispatcher_send(self.hass, self.signal_event, "height_map", attrs)
         self._push(time.time(), force=True)
 
     @callback
@@ -276,7 +299,8 @@ class MakeraHub:
             data["jobinfo"] = self.jobinfo.snapshot()
         if self.controls:
             data["controls"] = {"paused_rpm": self.controls.paused_rpm,
-                                "pause_pending_until": self.controls.pause_pending_until}
+                                "pause_pending_until": self.controls.pause_pending_until,
+                                "hold_in_tool": self.controls.hold_in_tool}
         return data
 
     def _emit(self, events):

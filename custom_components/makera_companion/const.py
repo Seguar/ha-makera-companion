@@ -9,6 +9,7 @@ CONF_OFFLINE_S = "offline_s"
 CONF_CAMERA = "camera"
 CONF_CONTROLS = "controls"
 CONF_MANUAL = "manual"                # advanced: jog / home / park / spindle / start a file
+CONF_MAP_GATE = "height_map_gate"     # suspend the job when the probed height map is noise
 CONF_TIMELAPSE = "timelapse"
 CONF_TIMELAPSE_S = "timelapse_interval_s"
 CONF_TIMELAPSE_SOURCE = "timelapse_source"     # "z1" (the machine's own recording) or "camera"
@@ -24,6 +25,7 @@ DEFAULTS = {
     CONF_CAMERA: False,
     CONF_CONTROLS: False,
     CONF_MANUAL: False,
+    CONF_MAP_GATE: False,
     CONF_TIMELAPSE: False,
     CONF_TIMELAPSE_S: 15,
     CONF_TIMELAPSE_SOURCE: "z1",
