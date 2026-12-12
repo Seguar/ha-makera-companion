@@ -59,7 +59,7 @@ def _remove_old_subdevices(hass, entry, name):
         live = [e for e in er.async_entries_for_device(entities, device.id, include_disabled_entities=True)
                 if e.disabled_by or ((st := hass.states.get(e.entity_id)) and not st.attributes.get("restored"))]
         if not live:
-            devices.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+            devices.async_remove_device(device.id)
 
 
 async def _reload_on_options(hass: HomeAssistant, entry: MakeraConfigEntry) -> None:
