@@ -450,6 +450,10 @@ class Session:
     async def playing_file(self):
         return parse_progress(await self.text(COMMANDS["progress"], quiet=0.4, timeout=3.0))
 
+    async def not_playing(self):
+        """True only if the firmware answers 'Not currently playing' (the file is closed)."""
+        return "Not currently playing" in await self.text(COMMANDS["progress"], quiet=0.4, timeout=3.0)
+
     async def head(self, path, lines=HEAD_LINES):
         return await self.text(cat_frame(path, lines))
 

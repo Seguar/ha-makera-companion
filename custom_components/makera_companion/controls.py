@@ -12,7 +12,7 @@ import time
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .client import MAX_RPM, MIN_RPM, Session
+from .client import CONFIRM_TOOL, MAX_RPM, MIN_RPM, Session
 
 _LOGGER = logging.getLogger(__name__)
 REFRESH_IDLE_S = 60
@@ -20,6 +20,7 @@ CONFIRM_DELAY_S = 1.5
 PAUSE_HOLD_S = 1800      # keep a job open this long if a pause request ends in Idle instead of Pause
 PAUSE_WAIT_S = 600        # how long a requested pause may take to reach the Pause state
 STOPPABLE = {"Run", "Pause", "Hold", "Tool", "Wait"}
+ABORT_CHECKS, ABORT_CHECK_S = 5, 1.0      # wait up to 5 s for the firmware to close the file
 
 
 class Controls:
@@ -174,12 +175,39 @@ class Controls:
     async def stop_job(self):
         if not self.can("stop"):
             raise HomeAssistantError("Makera: no job to stop")
-        await self._do(lambda s: s.command("abort"))
+        in_tool = self.hub.tracker.state == "Tool" or self.hold_in_tool
+
+        async def seq(s):
+            await s.command("abort")
+            if in_tool:
+                return await self._end_tool_wait(s)
+            return None
+        ended = await self._do(seq)
         self.hub.tracker.hold(0.0)
         self.pause_pending_until = 0.0
         self.paused_rpm = None
         self.hold_in_tool = False
-        _LOGGER.info("abort sent")
+        _LOGGER.info("abort sent%s", "" if ended is None else
+                     " and the tool wait ended (M490.2)" if ended else ", the machine still waits for a tool")
+
+    # On a manual tool changer 'abort' closes the file but leaves the tool wait (state Tool) in
+    # place; Studio's Stop is an emergency stop (Ctrl-X -> Alarm -> Unlock) instead. Here the wait
+    # is ended with M490.2, the same as the machine's button, but only once the firmware says the
+    # file is closed, so it can never continue the program.
+    async def _end_tool_wait(self, s):
+        for _ in range(ABORT_CHECKS):
+            await asyncio.sleep(ABORT_CHECK_S)
+            if await s.not_playing():
+                break
+        else:
+            _LOGGER.warning("abort: the file still plays, the tool wait is left as it is")
+            return False
+        st = await s.status() or {}
+        if st.get("state") != "Tool" or st.get("functions") is None or st["functions"] & 4:
+            return False
+        await s._send(CONFIRM_TOOL)
+        await asyncio.sleep(0.2)
+        return True
 
     # The firmware applies an M-code a moment after it arrives, so a diagnose read in the same
     # instant still shows the old state. Show the commanded state at once, then confirm.

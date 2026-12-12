@@ -24,6 +24,7 @@ class UploadMachine(FakeMachine):
         super().__init__()
         self.files, self.functions = {}, 1
         self.lines = []                           # A2 console lines
+        self.playing, self.abort_works = True, True
 
     async def handle(self, reader, writer):
         r, up = P.FrameReader(), None
@@ -38,6 +39,12 @@ class UploadMachine(FakeMachine):
                         writer.write(frame(0x81, line.encode()))
                     elif t == 0xA2:
                         self.lines.append(d.decode())
+                        if d == b"abort" and self.abort_works:
+                            self.playing = False
+                        elif d == b"progress":
+                            text = (b"Not currently playing\r\n" if not self.playing else
+                                    b"file: /sd/gcodes/board.cnc, 40 % complete, elapsed time: 00:01:00")
+                            writer.write(frame(0x90, text))
                     elif t == 0xB0:
                         up = {"path": d.decode().split(" ", 1)[1], "blocks": {}}
                     elif t == 0xB1:
@@ -177,3 +184,26 @@ async def test_services_need_manual(hass, machine, tmp_path):
         entry, hub = await setup(hass, machine, manual=False)
         with pytest.raises(HomeAssistantError, match="Manual control"):
             await call(hass, "set_work_origin")
+
+
+@pytest.mark.parametrize("case", ["manual", "still_playing", "atc"])
+async def test_stop_in_tool_ends_the_wait(hass, machine, tmp_path, case):
+    """Stop at a tool prompt: abort, then M490.2 only once the file is closed, manual changer only."""
+    from custom_components.makera_companion import controls as CT
+    machine.abort_works = case != "still_playing"
+    machine.functions = 5 if case == "atc" else 1
+    with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(CT, "ABORT_CHECK_S", 0.05):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        machine.state = "Tool"
+        beacons(hub, "Tool", 2, time.time() + 1)
+        await hass.async_block_till_done()
+        assert hub.tracker.job_active
+        machine.lines.clear()
+        await hass.services.async_call("button", "press", {"entity_id": "button.makera_z1p_stop"}, blocking=True)
+        sent = [x for x in machine.lines if x != "M375.1"]   # the job's own reads may come first
+        sent = sent[sent.index("abort"):]
+        if case == "manual":
+            assert sent == ["abort", "progress", "M490.2"]
+        else:
+            assert "M490.2" not in sent
+            assert sent.count("progress") == (5 if case == "still_playing" else 1)
