@@ -137,15 +137,19 @@ async def test_bad_values_rejected():
             CL.play_frame(bad)
 
 
-async def test_option_shown_only_in_advanced_mode(hass, machine):
+async def test_option_in_advanced_section(hass, machine):
     entry, hub = await setup_controls(hass, machine)
-    plain = await hass.config_entries.options.async_init(entry.entry_id)
-    assert CONF_MANUAL not in {str(k) for k in plain["data_schema"].schema}
-    hass.config_entries.options.async_abort(plain["flow_id"])
-    adv = await hass.config_entries.options.async_init(entry.entry_id, context={"show_advanced_options": True})
-    assert CONF_MANUAL in {str(k) for k in adv["data_schema"].schema}
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    keys = {str(k) for k in form["data_schema"].schema}
+    assert CONF_MANUAL not in keys and "advanced" in keys
     res = await hass.config_entries.options.async_configure(
-        adv["flow_id"], {**entry.options, CONF_CONTROLS: False, CONF_MANUAL: True, "start_s": 30, "end_s": 180,
-                         "offline_s": 60, "camera": False, "timelapse": False, "timelapse_interval_s": 15,
-                         "tier2": False, "tier2_interval_job_s": 15, "tier2_interval_idle_s": 60})
+        form["flow_id"], {**entry.options, CONF_CONTROLS: False, "advanced": {CONF_MANUAL: True}, "start_s": 30,
+                          "end_s": 180, "offline_s": 60, "camera": False, "timelapse": False,
+                          "timelapse_interval_s": 15, "tier2": False, "tier2_interval_job_s": 15,
+                          "tier2_interval_idle_s": 60})
     assert res["data"][CONF_MANUAL] is False        # manual control needs the controls
+    assert "advanced" not in res["data"]
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    res = await hass.config_entries.options.async_configure(
+        form["flow_id"], {**{k: v for k, v in res["data"].items() if k != CONF_MANUAL}, CONF_CONTROLS: True, "advanced": {CONF_MANUAL: True}})
+    assert res["data"][CONF_MANUAL] is True and "advanced" not in res["data"]

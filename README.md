@@ -48,8 +48,8 @@ The integration cannot tell whether someone is standing at the machine. Pause, r
 manual moves act on a real machine: use them only when that is safe.
 
 Notes:
-- **Manual control** appears in the options only when *Advanced mode* is on in your user
-  profile, and needs *Controls*.
+- **Manual control** is in the folded *Advanced* section at the bottom of the options, and
+  needs *Controls*.
 - **Control-box fan:** the firmware keeps it at least at 20 % + 2.5 % per °C above 20 °C
   (`temperatureswitch.power` in the machine's config), so lower settings come back up.
 - **Height map:** the grid is read once at start-up and, during a job, every 20 s until the

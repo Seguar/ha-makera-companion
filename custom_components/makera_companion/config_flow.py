@@ -6,6 +6,7 @@ import time
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 
 from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
                     CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, TIMELAPSE_SOURCES)
@@ -14,6 +15,7 @@ from .hub import make_socket
 from .protocol import parse_beacon
 
 LISTEN_S = 5.0
+ADVANCED = "advanced"
 
 
 async def discover(seconds=LISTEN_S):
@@ -87,8 +89,8 @@ class MakeraOptionsFlow(OptionsFlow):
         o = {**DEFAULTS, **self.config_entry.options}
         if user_input is not None:
             data = {**user_input}
-            if CONF_MANUAL not in data:                 # field hidden: keep the stored value
-                data[CONF_MANUAL] = o[CONF_MANUAL]
+            advanced = data.pop(ADVANCED, None) or {}
+            data[CONF_MANUAL] = bool(advanced.get(CONF_MANUAL, o[CONF_MANUAL]))
             if not data.get(CONF_CONTROLS):
                 data[CONF_MANUAL] = False               # manual control needs the controls
             return self.async_create_entry(data=data)
@@ -101,10 +103,12 @@ class MakeraOptionsFlow(OptionsFlow):
             vol.Required(CONF_TIMELAPSE_SOURCE, default=o[CONF_TIMELAPSE_SOURCE]): vol.In(TIMELAPSE_SOURCES),
             vol.Required(CONF_TIMELAPSE_S, default=o[CONF_TIMELAPSE_S]): vol.All(int, vol.Range(min=5, max=600)),
             vol.Required(CONF_CONTROLS, default=o[CONF_CONTROLS]): bool,
-            **({vol.Required(CONF_MANUAL, default=o[CONF_MANUAL]): bool}
-               if self.show_advanced_options or o[CONF_MANUAL] else {}),
             vol.Required(CONF_TIER2, default=o[CONF_TIER2]): bool,
             vol.Required(CONF_TIER2_JOB_S, default=o[CONF_TIER2_JOB_S]): vol.All(int, vol.Range(min=5, max=600)),
             vol.Required(CONF_TIER2_IDLE_S, default=o[CONF_TIER2_IDLE_S]): vol.All(int, vol.Range(min=10, max=3600)),
+            # Manual control sits in a folded section (HA 2026.12 deprecated show_advanced_options).
+            vol.Required(ADVANCED): section(
+                vol.Schema({vol.Required(CONF_MANUAL, default=o[CONF_MANUAL]): bool}),
+                {"collapsed": not o[CONF_MANUAL]}),
         })
         return self.async_show_form(step_id="init", data_schema=schema)

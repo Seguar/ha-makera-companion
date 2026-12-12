@@ -29,7 +29,7 @@
     "step": {
       "init": {
         "title": "Makera Companion options",
-        "description": "Tier 2 sends only the read-only '?' status query over TCP 2222. Leave it off until you have checked that a second client does not disturb Makera Studio (see DESIGN.md).",
+        "description": "All options are off by default. Tier 2 sends only the read-only '?' status query over TCP 2222; leave it off until you have checked that a second client does not disturb Makera Studio.",
         "data": {
           "start_s": "Busy seconds before a job counts as started",
           "end_s": "Idle seconds before a job counts as finished",
@@ -41,8 +41,16 @@
           "controls": "Controls: pause / resume / stop the job, work light, fans, external output, auto modes",
           "timelapse": "Job timelapse (MP4 in /media/makera_companion/timelapse)",
           "timelapse_interval_s": "Timelapse (camera source): seconds between frames",
-          "manual": "Advanced: manual control - jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)",
           "timelapse_source": "Timelapse source: z1 = the machine's own recording, downloaded after the job; camera = frames from the built-in camera during the job (needs the camera option)"
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced",
+            "description": "Manual control acts on a real machine. Use it only when that is safe.",
+            "data": {
+              "manual": "Manual control: jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)"
+            }
+          }
         }
       }
     }
