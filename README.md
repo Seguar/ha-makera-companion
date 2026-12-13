@@ -133,11 +133,21 @@ Notes:
   Z0 in light blue, cuts in dark blue. The refused move is thick red with a cross where it goes
   wrong. Earlier cuts are grey, with a cross at the first overlap on refusal. Obstacles
   show their name and top in machine Z. On the right, the work Z profile shows each move
-  against Z0, the lowest rapid height and the deepest allowed cut. Each picture is also saved in `/media/makera_companion/motion`
+  against Z0, the lowest rapid height and the deepest allowed cut.
+
+  Below these plots, a 3D view shows the tool rising and plunging over the green board.
+  Red cylinders mark keep-outs. The ring marks the start, or the centre of the leveling area
+  when the exact start is unknown. The legend gives the vertical scale above and below Z0.
+  Shallow cuts are enlarged so you can see them. The machine top is drawn at an illustrative
+  height because the work offset can change after probing or a tool change.
+
+  Both views share one PNG for notifications. Each picture is also saved in `/media/makera_companion/motion`
   (the last 30); the event's `picture` attribute is its path, for a notification.
 
   ![Motion check: demo.cnc started from the park position without leveling, refused at its first G0 Z5 over the tool sensor](docs/images/motion_check_refused.png)
   ![Motion check: demo.cnc with leveling, passed](docs/images/motion_check_passed.png)
+
+  ![3D view of the leveled demo showing the retracts, holes and outline cuts](docs/images/motion_check_3d.png)
 
   - `check_job` (`name`, `leveling`, `points_x`, `points_y`, `clearance`, `overlap` as in `start_job`)
     runs the same check from the machine's real position without starting anything: it reads

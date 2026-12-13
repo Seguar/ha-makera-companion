@@ -10,6 +10,7 @@ Needs Pillow. Writes, next to this script:
   motion_check_refused.png, motion_check_passed.png
                    the motion guard's picture of demo.cnc started from the park position
                    without leveling (refused over the tool sensor), and with leveling (passed)
+  motion_check_3d.png   the 3D view of the leveled demo
   job_view.jpg     camera frame + monitor + height map, as camera.*_job_view and the camera
                    timelapse show it (only when a camera frame is given)
 The grid is a real one from a Z1 Pro (70 x 35 mm, 9 x 5 points); the step (+0.09 mm on four
@@ -130,10 +131,10 @@ def monitor_png(tp, line, size=M.SIZE):
                     wco=WCO)
 
 
-def motion_checks(text):
+def motion_checks(text, only_3d=False):
     """The motion guard on demo.cnc: firmware-default park and tool sensor, the work origin 5 mm
     in from Studio's anchor. demo.cnc rapids down to Z0.5, so this model allows that."""
-    G, V = load("motion"), load("motionview")
+    G, V, D = load("motion"), load("motionview"), load("motion3d")
     model = G.Model({"keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}],
                      "rapid_min_work_z": 0.5})
     wco, zoff = (-187.4, -189.3), -40.0
@@ -149,6 +150,11 @@ def motion_checks(text):
             sim.run(text)
         except G.MotionError as e:
             err = e
+        if area:
+            with open(os.path.join(HERE, "motion_check_3d.png"), "wb") as fh:
+                fh.write(D.render(sim, model, err, title="start demo.cnc", subtitle=how))
+        if only_3d:
+            continue
         with open(os.path.join(HERE, name + ".png"), "wb") as fh:
             fh.write(V.render(sim, model, err, title="start demo.cnc", subtitle=how))
 
