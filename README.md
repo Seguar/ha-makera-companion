@@ -91,6 +91,47 @@ Notes:
   defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
   must have been uploaded with `upload_file` (the area is remembered across restarts; the machine cannot send a file back). Files using G91 or inches are refused. The
   machine still asks for the probe and each tool; someone has to change them.
+- **Motion guard** (manual control; on when `/config/makera_companion/machine.json` exists):
+  `start_job` and the jog buttons are first walked through a simulator, starting from the
+  machine's real position (a `?` read in the same connection), and refused when a move could
+  hit something. Below the machine's top, the head may only move or descend over the board
+  outline; everything outside it counts as tall (fences, screws, the tool sensor). Also refused:
+  a `G0` X/Y move below `travel_min_work_z`, a `G0` ending below `rapid_min_work_z` over the
+  board, anything below `-max_depth_mm`, and motion the guard does not model (`G38.x`, `G91`,
+  `G92`, `G10`, `G20`, `M49x` in a file). It models the firmware's own moves:
+  - `M6` to another tool comes back over the same X/Y at the clearance Z; `M6` to the active
+    tool does nothing;
+  - after leveling the head is over the leveling area;
+  - `G28` goes to the clearance (park) position, which on a Z1 is right above the tool sensor.
+
+  So a file started without leveling from the park position is refused at its first `G0 Z5`.
+  A refusal is a service error, a `motion_refused` job event (attributes `action`, `reason`) and
+  a persistent notification; `sensor.makera_z1p_motion_guard` shows on/off, the board and the
+  last refusal. `start_job` takes `force_motion: true` to skip the check (programs only). The
+  guard needs the file's G-code, so the file must have been uploaded through HA or played before.
+
+  `machine.json` (all keys optional; machine X/Y in MPos, heights as work Z over the copper):
+
+  ```json
+  {"safe_top_mz": -2.0, "clearance_z": -1.0, "park": [-11.6, -14.6],
+   "keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}],
+   "board": [100, 150], "travel_min_work_z": 1.0, "rapid_min_work_z": 1.0,
+   "max_depth_mm": 3.0, "max_lower_feed": 300}
+  ```
+
+  Keep-outs only name the obstacle in a refusal. Measure your own positions; the values above
+  are this machine's firmware defaults (clearance, and the tool measuring point anchor1 + 181).
+  - `set_board` (`name`, optional `width`, `height`, `x`, `y`) records the board outline in
+    machine coordinates at the current work origin. Without a record, the default size at
+    G54 0,0 is used.
+  - `safe_move_to` (`x`, `y`, `z_above_work` default 5) goes up to the clearance Z, across to
+    work X/Y at the top, and down to work Z `z_above_work` only over the board. Otherwise it
+    stays at the top and says so in its response.
+  - `safe_lower` (`z`, optional `step`, `feed` default 50) lowers slowly (`G1`) over the board,
+    at most `step` per call.
+
+  These are the only free moves the integration sends. The client accepts console lines only
+  in these exact formats.
 - **Same tool, no prompt:** when the file's first tool change is to the tool already in the
   spindle, the machine neither asks for it nor measures it. Without leveling, `start_job` and
   the SD start button then refuse to start (the file must be known: uploaded through HA, or
@@ -144,7 +185,7 @@ Notes:
 | `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine is online and not in Alarm) |
 | `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
-| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`; `image.makera_z1p_height_map`, `image.makera_z1p_monitor` | controls |
+| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`, `_motion_guard` (with manual control); `image.makera_z1p_height_map`, `image.makera_z1p_monitor` | controls |
 | `button.makera_z1p_jog_x_plus` … `_jog_z_minus`, `_home`, `_park`, `_spindle_on`, `_spindle_off`, `_sd_refresh`, `_sd_start`, `_unlock` (only in Alarm; attribute `halt_reason`); `select.makera_z1p_jog_step` / `_jog_speed` / `_sd_file`; `number.makera_z1p_spindle_speed` | manual control |
 | `sensor.makera_z1p_progress`, `_eta`, `_tool`, `_target_tool`, `_spindle_rpm`, `_feed`, `_halt_reason`, … | Tier 2 |
 
@@ -168,6 +209,7 @@ the entities like any other state:
 | start it with Z probe and auto-leveling over that area | `makera_companion.start_job` (`name`, `leveling`) |
 | know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`), `_tool_current`, `_tool_plan` |
 | judge the probing | `sensor.makera_z1p_height_map_range` (attributes `grid`, `noise_mm`, `step_mm`, `noisy`) |
+| move over the work without hitting anything | `makera_companion.safe_move_to`, then `safe_lower` for a touch-off |
 | say the tool is in | `makera_companion.confirm_tool_change` |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |
 

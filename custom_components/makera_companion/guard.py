@@ -1,0 +1,196 @@
+"""Motion guard (manual control option): on when /config/makera_companion/machine.json exists.
+
+Checks start_job programs and jogs against the board outline from the machine's real position
+(motion.py), and offers the only free moves this integration sends: safe_move_to (up, across at
+the top, down over the board) and safe_lower (slow, over the board). A refusal is a service
+error, an 'motion_refused' job event and a persistent notification."""
+import logging
+import time
+
+from homeassistant.components import persistent_notification
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+from .const import DOMAIN
+from .motion import (Board, Model, MotionError, Sim, top_line, xy_line, z_feed_line, z_rapid_line)
+
+_LOGGER = logging.getLogger(__name__)
+MODEL_FILE = "machine.json"
+SIZE_LIMIT = 400.0
+
+
+class Guard:
+    def __init__(self, hub, controls):
+        self.hub, self.controls = hub, controls
+        self.board = None            # {"name", "rect": [x0, y0, x1, y1] machine X/Y, "set_at"}
+        self.active = False          # machine.json was found at the last check
+        self.last_refusal = None     # {"at", "action", "reason"}
+
+    # ---------------------------------------------------------------- model and board
+    def _path(self):
+        return self.hub.hass.config.path(DOMAIN, MODEL_FILE)
+
+    def _read(self):
+        try:
+            with open(self._path(), encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    async def model(self):
+        """The machine model, or None when the guard is off (no machine.json)."""
+        text = await self.hub.hass.async_add_executor_job(self._read)
+        was, self.active = self.active, text is not None
+        if was != self.active:
+            self.hub.notify()
+        if text is None:
+            return None
+        try:
+            return Model.from_json(text)
+        except (ValueError, KeyError, TypeError) as err:
+            raise HomeAssistantError(f"Makera: {MODEL_FILE} is invalid: {err}") from err
+
+    def board_for(self, model, status):
+        if self.board:
+            return Board(*self.board["rect"], name=self.board["name"])
+        mpos = status.get("mpos") or [None] * 3
+        if None in mpos or status.get("wpos_x") is None:
+            raise HomeAssistantError("Makera: the machine's position is unknown")
+        wco = (mpos[0] - status["wpos_x"], mpos[1] - status["wpos_y"])
+        return Board.at_origin(wco, model.board_size, name="default at G54 0,0")
+
+    def snapshot(self):
+        return self.board
+
+    def restore(self, saved):
+        if (isinstance(saved, dict) and isinstance(saved.get("name"), str)
+                and isinstance(saved.get("rect"), list) and len(saved["rect"]) == 4
+                and all(isinstance(v, (int, float)) and abs(v) <= SIZE_LIMIT for v in saved["rect"])):
+            self.board = {"name": saved["name"][:64], "rect": [float(v) for v in saved["rect"]],
+                          "set_at": saved.get("set_at")}
+
+    def doc(self):
+        return {"motion_guard": "on" if self.active else "off",
+                "motion_guard_info": {"board": self.board, "last_refusal": self.last_refusal,
+                                      "file": f"{DOMAIN}/{MODEL_FILE}"}}
+
+    # ---------------------------------------------------------------- refusals
+    def refuse(self, action, err):
+        reason = str(err)
+        self.last_refusal = {"at": time.time(), "action": action, "reason": reason}
+        _LOGGER.warning("motion guard refused %s: %s", action, reason)
+        async_dispatcher_send(self.hub.hass, self.hub.signal_event, "motion_refused",
+                              {"action": action, "reason": reason})
+        persistent_notification.async_create(self.hub.hass, f"{action}: {reason}", "Makera: move refused",
+                                             f"{DOMAIN}_motion_refused")
+        self.hub.notify()
+        raise HomeAssistantError(f"Makera: motion guard refused {action}: {reason}")
+
+    # ---------------------------------------------------------------- checks
+    def check_program(self, model, status, gcode, level_area=None, level_height=5.0):
+        """Raises MotionError. Runs in an executor (long files)."""
+        sim = Sim(model, self.board_for(model, status), status, level_area, level_height)
+        return sim.run(gcode)
+
+    def check_jog(self, model, status, axis, sign, step):
+        mpos = status.get("mpos")
+        if not mpos or None in mpos:
+            raise MotionError("the machine's position is unknown")
+        target = list(mpos)
+        target[" XYZ".index(axis) - 1] += sign * step
+        sim = Sim(model, self.board_for(model, status), status)
+        kw = {"X": {"x": target[0]}, "Y": {"y": target[1]}, "Z": {"z": target[2]}}[axis]
+        sim.move(1, machine=True, **kw)
+
+    # ---------------------------------------------------------------- set_board
+    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0):
+        model = await self.model()
+        if model is None:
+            raise HomeAssistantError(f"Makera: the motion guard is off (no {DOMAIN}/{MODEL_FILE})")
+        size = (width or model.board_size[0], height or model.board_size[1])
+        if not (0 < size[0] <= SIZE_LIMIT and 0 < size[1] <= SIZE_LIMIT):
+            raise HomeAssistantError("Makera: bad board size")
+        status = {}
+
+        async def seq(s):
+            status.update(await s.status() or {})
+        await self.controls._do(seq)
+        mpos = status.get("mpos")
+        if not mpos or None in mpos or status.get("wpos_x") is None:
+            raise HomeAssistantError("Makera: the machine's position is unknown")
+        wco = (mpos[0] - status["wpos_x"], mpos[1] - status["wpos_y"])
+        board = Board.at_origin(wco, size, x, y, name)
+        self.board = {"name": str(name)[:64], "rect": board.as_list(), "set_at": time.time()}
+        self.hub.save_soon()
+        self.hub.notify()
+        _LOGGER.info("board %s: machine X %.3f..%.3f Y %.3f..%.3f", name, *board.as_list()[::2],
+                     *board.as_list()[1::2])
+        return {"name": self.board["name"], "machine_rect": self.board["rect"]}
+
+    # ---------------------------------------------------------------- safe moves
+    async def safe_move_to(self, x, y, z_above_work=5.0):
+        model = await self._model_on()
+        res = {}
+
+        async def seq(s):
+            st = await s.status() or {}
+            self._idle_status(st)
+            sim = Sim(model, self.board_for(model, st), st)
+            lines = [top_line(model), xy_line(x, y)]
+            sim.move(0, z=model.clearance_z, machine=True)
+            sim.move(0, x=x, y=y)
+            mx, my = sim.pos.point()
+            lowered = sim.board.contains(mx, my)
+            if lowered:
+                if z_above_work < model.rapid_min:
+                    raise MotionError(f"z_above_work {z_above_work:g} is below Z{model.rapid_min:g}: "
+                                      "use safe_lower for the last part")
+                sim.move(0, z=z_above_work)
+                lines.append(z_rapid_line(z_above_work))
+            for line in lines:
+                await s.console(line)
+            res.update(lowered=lowered, target_mpos=[round(mx, 3), round(my, 3)], lines=lines,
+                       note=None if lowered else "outside the board: stayed at the top")
+        await self._run("safe_move_to", seq)
+        return res
+
+    async def safe_lower(self, z, step=None, feed=50.0):
+        model = await self._model_on()
+        res = {}
+
+        async def seq(s):
+            st = await s.status() or {}
+            self._idle_status(st)
+            if not 0 < feed <= model.max_lower_feed:
+                raise MotionError(f"feed {feed:g} is outside 1..{model.max_lower_feed:g} mm/min")
+            sim = Sim(model, self.board_for(model, st), st)
+            if sim.pos.top and sim.zoff is None:
+                raise MotionError("the head height is unknown")
+            now = st["wpos_z"]
+            target = z if step is None else max(z, now - abs(step))
+            if target >= now:
+                raise MotionError(f"work Z {target:.3f} is not below the current {now:.3f}")
+            sim.move(1, z=target)
+            line = z_feed_line(target, feed)
+            await s.console(line)
+            res.update(work_z=round(target, 4), line=line)
+        await self._run("safe_lower", seq)
+        return res
+
+    async def _model_on(self):
+        model = await self.model()
+        if model is None:
+            raise HomeAssistantError(f"Makera: the motion guard is off (no {DOMAIN}/{MODEL_FILE}); "
+                                     "safe moves need the machine model")
+        return model
+
+    def _idle_status(self, st):
+        if st.get("state") not in ("Idle",):
+            raise MotionError(f"the machine is {st.get('state') or 'not answering'}, not Idle")
+
+    async def _run(self, action, seq):
+        try:
+            await self.controls._do(seq)
+        except MotionError as err:
+            self.refuse(action, err)
+

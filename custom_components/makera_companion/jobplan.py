@@ -22,8 +22,8 @@ class PlanError(ValueError):
 
 
 def _strip(line):
-    line = re.sub(r"\([^)]*\)", "", line)
-    return line.split(";", 1)[0]
+    """As the firmware does (GcodeDispatch): everything from the first ';' or '(' is a comment."""
+    return re.split(r"[;(]", line, maxsplit=1)[0]
 
 
 def bounds(gcode: str):

@@ -16,6 +16,8 @@ from homeassistant.exceptions import HomeAssistantError
 from .client import (CONFIRM_TOOL, GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, MIN_RPM, UPLOAD_MAX,
                      UPLOAD_SUFFIXES, TransferError, safe_name)
 from .jobplan import LIMIT_MM, PlanError, bounds, m495_line, origin_line, tool_changes
+from .guard import Guard
+from .motion import MotionError
 from .protocol import parse_tools
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,6 +39,7 @@ class Manual:
         self.selected = None
         self.spindle_on = False        # switched on by this module
         self.plans = {}                # uploaded name -> cutting area (xmin, ymin, xmax, ymax)
+        self.guard = Guard(hub, controls)
 
     # ---------------------------------------------------------------- saved cutting areas
     # Kept across restarts: 'cat' cannot read a file back on this firmware, so the area of a file
@@ -85,8 +88,32 @@ class Manual:
         self._check("jog")
         if self.step not in JOG_STEPS or self.speed not in JOG_SPEEDS:
             raise HomeAssistantError("Makera: choose a jog step and speed")
-        await self._send(lambda s: s.jog(axis, sign, self.step, self.speed), MANUAL_WINDOW_S)
+        model = await self.guard.model()
+
+        async def seq(s):
+            if model:                      # motion guard: check the jog from the real position
+                try:
+                    self.guard.check_jog(model, await s.status() or {}, axis, sign, float(self.step))
+                except MotionError as err:
+                    self.guard.refuse(f"jog {axis}{'-' if sign < 0 else '+'}{self.step}", err)
+            await s.jog(axis, sign, self.step, self.speed)
+        await self._send(seq, MANUAL_WINDOW_S)
         _LOGGER.info("jog %s%s%s mm (%s)", axis, "-" if sign < 0 else "+", self.step, self.speed)
+
+    # ---------------------------------------------------------------- motion guard moves
+    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0):
+        self._check("board")
+        return await self.guard.set_board(name, width, height, x, y)
+
+    async def safe_move_to(self, x, y, z_above_work=5.0):
+        self._check("move")
+        self.hub.tracker.manual(time.time() + MANUAL_WINDOW_S)
+        return await self.guard.safe_move_to(x, y, z_above_work)
+
+    async def safe_lower(self, z, step=None, feed=50.0):
+        self._check("move")
+        self.hub.tracker.manual(time.time() + MANUAL_WINDOW_S)
+        return await self.guard.safe_lower(z, step, feed)
 
     async def home(self):
         self._check("home")
@@ -189,7 +216,8 @@ class Manual:
         await self._send(lambda s: s.console(line), MANUAL_WINDOW_S)
         _LOGGER.info("work origin: %s", line)
 
-    async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0, force=False):
+    async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0, force=False,
+                        force_motion=False):
         """'buffer M495 ...' (Z probe + leveling over the file's cutting area), then 'play'
         100 ms later, as Makera Studio does. The area is known from this module's upload.
         Without leveling, refused (unless force) when the file's first tool change is to the tool
@@ -207,10 +235,16 @@ class Manual:
                 line = m495_line(box, points_x, points_y, clearance)
             except PlanError as err:
                 raise HomeAssistantError(f"Makera: {err}") from err
-        changes = []
+        changes, text = [], None
         if self.hub.monitor:
             data = await self.hub.hass.async_add_executor_job(self.hub.monitor._read_cached, name)
-            changes = tool_changes(data.decode("utf-8", "replace")) if data else []
+            text = data.decode("utf-8", "replace") if data else None
+            changes = tool_changes(text) if text else []
+        model = await self.guard.model()
+        if model and text is None and not force_motion:
+            raise HomeAssistantError("Makera: the motion guard needs the file's G-code: upload it through "
+                                     "Makera Companion first (or start with force_motion: true)")
+        box = self.plans.get(name)
         first = changes[0][1] if changes else None
         before = {}
 
@@ -222,6 +256,13 @@ class Manual:
                     f"Makera: T{first} is already in the spindle and the file's first tool change is to "
                     f"T{first}: the machine will neither ask for it nor measure it. Check the tool, then "
                     "start with leveling, or with force: true")
+            if model and not force_motion:
+                try:
+                    plan = await self.hub.hass.async_add_executor_job(
+                        self.guard.check_program, model, st, text, box if line else None, clearance)
+                except MotionError as err:
+                    self.guard.refuse(f"start {name}", err)
+                _LOGGER.info("motion guard: %s passed (deepest work Z %s)", name, plan["min_z"])
             self.hub.tracker.manual(0.0)       # a started file is a job
             if line:
                 await s.console(line)

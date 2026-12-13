@@ -49,7 +49,7 @@ RAPID, CUT = 0, 1
 
 
 def _strip(line):
-    return re.sub(r"\([^)]*\)", "", line).split(";", 1)[0]
+    return re.split(r"[;(]", line, maxsplit=1)[0]     # the firmware's rule: comment from ';' or '(' on
 
 
 def parse_toolpath(text: str):

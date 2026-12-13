@@ -56,12 +56,76 @@ start_job:
       default: false
       selector:
         boolean:
+    force_motion:
+      default: false
+      selector:
+        boolean:
     config_entry_id:
       selector:
         config_entry:
           integration: makera_companion
 confirm_tool_change:
   fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: makera_companion
+set_board:
+  fields:
+    name:
+      required: true
+      example: fr4-100x150-a
+      selector:
+        text:
+    width:
+      selector:
+        number: {min: 1, max: 400, step: 0.1, unit_of_measurement: mm}
+    height:
+      selector:
+        number: {min: 1, max: 400, step: 0.1, unit_of_measurement: mm}
+    x:
+      default: 0
+      selector:
+        number: {min: -400, max: 400, step: 0.01, unit_of_measurement: mm}
+    y:
+      default: 0
+      selector:
+        number: {min: -400, max: 400, step: 0.01, unit_of_measurement: mm}
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: makera_companion
+safe_move_to:
+  fields:
+    x:
+      required: true
+      selector:
+        number: {min: -400, max: 400, step: 0.01, unit_of_measurement: mm}
+    y:
+      required: true
+      selector:
+        number: {min: -400, max: 400, step: 0.01, unit_of_measurement: mm}
+    z_above_work:
+      default: 5
+      selector:
+        number: {min: 0, max: 50, step: 0.1, unit_of_measurement: mm}
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: makera_companion
+safe_lower:
+  fields:
+    z:
+      required: true
+      selector:
+        number: {min: -10, max: 50, step: 0.01, unit_of_measurement: mm}
+    step:
+      selector:
+        number: {min: 0.001, max: 10, step: 0.001, unit_of_measurement: mm}
+    feed:
+      default: 50
+      selector:
+        number: {min: 1, max: 999, unit_of_measurement: mm/min}
     config_entry_id:
       selector:
         config_entry:

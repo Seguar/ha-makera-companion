@@ -1,6 +1,6 @@
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 
-from .entities import JOB_INFO, TIER1, TIER2
+from .entities import JOB_INFO, MANUAL_SENSORS, TIER1, TIER2
 from .entity import MakeraEntity
 
 
@@ -9,6 +9,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
     ents = [MakeraSensor(hub, p, k, n, x) for p, k, n, x in TIER1 if p == "sensor"]
     if hub.jobinfo:
         ents += [MakeraSensor(hub, p, k, n, x) for p, k, n, x in JOB_INFO]
+    if hub.manual:
+        ents += [MakeraSensor(hub, p, k, n, x) for p, k, n, x in MANUAL_SENSORS]
     if hub.tier2_enabled:
         ents += [MakeraStatusSensor(hub, p, k, n, x) for p, k, n, x in TIER2 if p == "sensor"]
     async_add_entities(ents)

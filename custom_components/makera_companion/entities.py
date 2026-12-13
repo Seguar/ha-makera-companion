@@ -6,7 +6,8 @@ This module imports nothing from Home Assistant, so the generator can use it on 
 OBJECT_PREFIX = "makera_z1p"
 
 STATES = ["Idle", "Run", "Tool", "Alarm", "Hold", "Pause", "Home", "Wait", "Sleep", "offline"]
-EVENT_TYPES = ["started", "tool_change", "tool_done", "alarm", "finished", "lost", "timelapse", "height_map"]
+EVENT_TYPES = ["started", "tool_change", "tool_done", "alarm", "finished", "lost", "timelapse", "height_map",
+               "motion_refused"]
 RESULTS = ["done", "alarm", "lost"]
 
 # (platform, key, name, extra). Extra keys use HA's names: device_class, unit, state_class,
@@ -107,6 +108,12 @@ MANUAL_SELECTS = [
     ("select", "jog_step", "Jog step (mm)", {"icon": "mdi:ruler"}),
     ("select", "jog_speed", "Jog speed", {"icon": "mdi:speedometer"}),
     ("select", "sd_file", "SD file", {"icon": "mdi:file-cad"}),
+]
+# Motion guard (on when /config/makera_companion/machine.json exists): 'on' / 'off'; attributes
+# board (name, machine rect), last_refusal {at, action, reason}.
+MANUAL_SENSORS = [
+    ("sensor", "motion_guard", "Motion guard", {"icon": "mdi:shield-check", "attributes": "motion_guard_info",
+                                                "category": "diagnostic"}),
 ]
 MANUAL_NUMBERS = [
     ("number", "spindle_speed", "Spindle speed", {"icon": "mdi:speedometer", "unit": "rpm"}),

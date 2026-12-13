@@ -128,6 +128,10 @@
         "force": {
           "name": "Force",
           "description": "Start even when the file's first tool change is to the tool already in the spindle and leveling is off (the machine then neither asks for the tool nor measures it)."
+        },
+        "force_motion": {
+          "name": "Force motion",
+          "description": "Start even when the motion guard refuses the program's moves."
         }
       }
     },
@@ -138,6 +142,80 @@
         "config_entry_id": {
           "name": "Machine",
           "description": "Only needed with more than one machine."
+        }
+      }
+    },
+    "set_board": {
+      "name": "Set board",
+      "description": "Motion guard: record the board outline in machine coordinates at the current work origin (G54). Everything outside it counts as tall.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "A name for this board."
+        },
+        "width": {
+          "name": "Width",
+          "description": "Board size in X (default from machine.json)."
+        },
+        "height": {
+          "name": "Height",
+          "description": "Board size in Y (default from machine.json)."
+        },
+        "x": {
+          "name": "X",
+          "description": "Work X of the board's lower-left corner."
+        },
+        "y": {
+          "name": "Y",
+          "description": "Work Y of the board's lower-left corner."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The Makera Companion entry (only needed with more than one machine)."
+        }
+      }
+    },
+    "safe_move_to": {
+      "name": "Safe move to",
+      "description": "Motion guard: up to the clearance Z, across to work X/Y at the top, then down to work Z z_above_work only when X/Y is over the board.",
+      "fields": {
+        "x": {
+          "name": "X",
+          "description": "Work X (G54)."
+        },
+        "y": {
+          "name": "Y",
+          "description": "Work Y (G54)."
+        },
+        "z_above_work": {
+          "name": "Z above work",
+          "description": "Work Z to descend to over the board (at least the rapid floor, 1 mm by default)."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The Makera Companion entry (only needed with more than one machine)."
+        }
+      }
+    },
+    "safe_lower": {
+      "name": "Safe lower",
+      "description": "Motion guard: lower slowly (G1) to work Z z over the board, at most step per call. Refused outside the board.",
+      "fields": {
+        "z": {
+          "name": "Z",
+          "description": "Lowest work Z for this call."
+        },
+        "step": {
+          "name": "Step",
+          "description": "Lower by at most this much per call."
+        },
+        "feed": {
+          "name": "Feed",
+          "description": "mm/min, at most max_lower_feed (300 by default)."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The Makera Companion entry (only needed with more than one machine)."
         }
       }
     }

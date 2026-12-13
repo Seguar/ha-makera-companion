@@ -126,6 +126,7 @@ class MakeraHub:
             self.jobinfo.restore(saved.get("jobinfo"))
         if saved and self.manual:
             self.manual.restore(saved.get("plans"))
+            self.manual.guard.restore(saved.get("board"))
         if saved and isinstance(saved.get("last_timelapse"), str):
             self.last_timelapse = saved["last_timelapse"]
         if saved:
@@ -327,6 +328,7 @@ class MakeraHub:
                                 "hold_in_tool": self.controls.hold_in_tool}
         if self.manual:
             data["plans"] = self.manual.snapshot()
+            data["board"] = self.manual.guard.snapshot()
         return data
 
     def _emit(self, events):
@@ -379,5 +381,6 @@ class MakeraHub:
             "run_hours": round(t.run_seconds / 3600.0, 3),
             "last_seen": iso_dt(seen or None), "ip": self.ip, "last_timelapse": self.last_timelapse,
             **(self.jobinfo.doc() if self.jobinfo else {}),
+            **(self.manual.guard.doc() if self.manual else {}),
             **(self.heightmap.doc() if self.heightmap else {}),
         }

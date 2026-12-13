@@ -1,0 +1,156 @@
+"""Motion guard: machine.json switches it on; start_job, jogs and the safe moves are checked from
+the machine's real position (the fake machine reports MPos/WPos)."""
+import json
+import time
+from unittest.mock import patch
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.makera_companion import client as CL
+from custom_components.makera_companion import guard as G
+
+from test_controls import beacons
+from test_jobsteps import _idle, call, machine  # noqa: F401  (fixture)
+
+WCO, ZOFF = (-189.74, -194.23), -60.0
+MODEL = {"safe_top_mz": -4.0, "keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}]}
+PROGRAM = ("(T3: V-bit 30 deg)\nG90 G94 G17 G21\nG0 Z5.0\nM5\nT3M6\nS13000 M3\nG54\nG0 Z5.0\n"
+           "G0 X57.4741 Y128.0741\nG0 Z1.00\nG1 Z-0.0300 F100\nG1 X57.4741 Y126.6580 F300\nG0 Z5.0\nM30\n")
+
+
+def at(m, mx, my, mz):
+    m.pos = (f"|MPos:{mx:.4f},{my:.4f},{mz:.4f},0.0000,0.0000"
+             f"|WPos:{mx - WCO[0]:.4f},{my - WCO[1]:.4f},{mz - ZOFF:.4f},0.0000,0.0000")
+
+
+def park(m):
+    at(m, -11.6, -14.6, -3.0)
+
+
+def over_board(m):
+    at(m, WCO[0] + 50, WCO[1] + 75, -1.0)
+
+
+async def svc(hass, service, **data):
+    return await hass.services.async_call("makera_companion", service, data, blocking=True, return_response=True)
+
+
+@pytest.fixture
+def model_file(tmp_path):
+    path = tmp_path / "machine.json"
+    path.write_text(json.dumps(MODEL))
+    with patch.object(G.Guard, "_path", lambda self: str(path)):
+        yield path
+
+
+def refusals(hass):
+    st = hass.states.get("event.makera_z1p_job")
+    return st.attributes.get("event_type") == "motion_refused" and st.attributes.get("reason")
+
+
+async def test_off_without_machine_json(hass, machine, tmp_path):
+    with patch.object(CL, "CONTROL_PORT", machine.port), \
+            patch.object(G.Guard, "_path", lambda self: str(tmp_path / "none.json")):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        with pytest.raises(HomeAssistantError, match="motion guard is off"):
+            await svc(hass, "safe_move_to", x=10, y=20)
+        assert machine.lines == []
+        assert hass.states.get("sensor.makera_z1p_motion_guard").state == "off"
+
+
+async def test_safe_move_to(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        res = await svc(hass, "safe_move_to", x=10, y=20)
+        assert res["lowered"] is True
+        assert machine.lines == ["G53 G0 Z-1.000", "G90 G54 G0 X10.0000 Y20.0000", "G90 G54 G0 Z5.0000"]
+        machine.lines.clear()
+        res = await svc(hass, "safe_move_to", x=-30, y=20)                  # off the board: stays up
+        assert res["lowered"] is False and machine.lines == ["G53 G0 Z-1.000", "G90 G54 G0 X-30.0000 Y20.0000"]
+        machine.lines.clear()
+        with pytest.raises(HomeAssistantError, match="safe_lower"):
+            await svc(hass, "safe_move_to", x=10, y=20, z_above_work=0.5)    # below the rapid floor
+        assert machine.lines == []
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.makera_z1p_motion_guard").state == "on"
+
+
+async def test_safe_lower(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        with pytest.raises(HomeAssistantError, match="keep-out 'tool sensor'"):
+            await svc(hass, "safe_lower", z=0, step=2)
+        await hass.async_block_till_done()
+        assert "tool sensor" in refusals(hass)
+        assert machine.lines == []
+        over_board(machine)                                                 # work Z 59 over the board
+        res = await svc(hass, "safe_lower", z=0, step=2)
+        assert res["work_z"] == 57.0 and machine.lines == ["G90 G54 G1 Z57.0000 F50"]
+        with pytest.raises(HomeAssistantError, match="feed"):
+            await svc(hass, "safe_lower", z=0, feed=500)
+        with pytest.raises(HomeAssistantError, match="deepest"):
+            await svc(hass, "safe_lower", z=-5)
+
+
+async def test_start_job_checks_the_program(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        await call(hass, "upload_file", content=PROGRAM, name="lg.cnc")
+        machine.lines.clear()
+        with pytest.raises(HomeAssistantError, match=r"line 3 'G0 Z5.0': a descent at MPos\(-11.6,-14.6\)"):
+            await call(hass, "start_job", name="lg.cnc", leveling=False)    # from park: onto the sensor
+        assert machine.lines == [] and not hub.tracker.job_active
+        res = await call(hass, "start_job", name="lg.cnc")                  # leveling: starts over the board
+        assert machine.lines[-1] == "play /sd/gcodes/lg.cnc" and res["leveling"]
+
+
+async def test_start_job_force_motion_and_unknown_file(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        with pytest.raises(HomeAssistantError, match="needs the file's G-code"):
+            await call(hass, "start_job", name="other.cnc", leveling=False)
+        await call(hass, "start_job", name="other.cnc", leveling=False, force_motion=True)
+        assert machine.lines == ["play /sd/gcodes/other.cnc"]
+
+
+async def test_jog(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        await hass.services.async_call("select", "select_option",
+                                       {"entity_id": "select.makera_z1p_jog_step", "option": "10"}, blocking=True)
+        with pytest.raises(HomeAssistantError, match="keep-out 'tool sensor'"):
+            await hass.services.async_call("button", "press", {"entity_id": "button.makera_z1p_jog_z_minus"},
+                                           blocking=True)
+        assert not any(x.startswith("$J") for x in machine.lines)
+        await hass.services.async_call("button", "press", {"entity_id": "button.makera_z1p_jog_z_plus"},
+                                       blocking=True)
+        assert machine.lines[-1].startswith("$J Z10")
+
+
+async def test_set_board(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        res = await svc(hass, "set_board", name="small", width=80, height=100)
+        assert res["machine_rect"] == [round(WCO[0], 4), round(WCO[1], 4), round(WCO[0] + 80, 4), round(WCO[1] + 100, 4)]
+        assert hub.manual.guard.snapshot()["name"] == "small"
+        machine.lines.clear()
+        res = await svc(hass, "safe_move_to", x=90, y=20)                   # past the 80 mm board
+        assert res["lowered"] is False
+
+
+def test_console_allow_list():
+    for ok in ("G53 G0 Z-1.000", "G90 G54 G0 X10.0000 Y-20.5000", "G90 G54 G0 Z5.0000",
+               "G90 G54 G1 Z0.1000 F50", "M490.2", "G10L20P0 X0.0000 Y0.0000", "buffer M495 X0Y0O0F0A10B10I3J3H5\n"):
+        CL.console_frame(ok)
+    for bad in ("G0 Z5", "G1 X1 Y1", "M498.2", "G90 G54 G0 Z5.0000\nM498.2", "G53 G0 Z-1.000 X5", "$X"):
+        with pytest.raises(ValueError):
+            CL.console_frame(bad)

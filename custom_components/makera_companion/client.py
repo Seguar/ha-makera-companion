@@ -165,8 +165,23 @@ def upload_frame(name: str) -> bytes:
     return _frame(FILE_START, f"upload {GCODES_DIR}/{name}".encode())
 
 
+_N3, _N4 = r"-?\d{1,4}\.\d{3}", r"-?\d{1,4}\.\d{4}"
+# Every console line this integration may send, as an exact format (built by jobplan / motion).
+CONSOLE_ALLOWED = [re.compile(p) for p in (
+    r"buffer M495 [A-Z0-9.\-]+\n",                       # Z probe + leveling (jobplan.m495_line)
+    rf"G10L20P0 X{_N4} Y{_N4}",                          # work origin (jobplan.origin_line)
+    r"M490\.2",                                          # manual tool change confirmed
+    rf"G53 G0 Z{_N3}",                                   # up to the clearance Z (motion.top_line)
+    rf"G90 G54 G0 X{_N4} Y{_N4}",                        # X/Y at the top (motion.xy_line)
+    rf"G90 G54 G0 Z{_N4}",                               # down over the board (motion.z_rapid_line)
+    rf"G90 G54 G1 Z{_N4} F\d{{1,3}}",                    # slow lowering (motion.z_feed_line)
+)]
+
+
 def console_frame(line: str) -> bytes:
-    """A2 console line built by jobplan (M495 / G10L20P0) or the fixed tool confirmation."""
+    """A2 console line: only the formats in CONSOLE_ALLOWED."""
+    if not any(p.fullmatch(line) for p in CONSOLE_ALLOWED):
+        raise ValueError(f"console line not allowed: {line!r}")
     return _frame(PTYPE_CTRL_MULTI, line.encode("ascii"))
 
 
