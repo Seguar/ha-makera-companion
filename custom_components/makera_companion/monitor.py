@@ -277,9 +277,10 @@ def header_lines(name, status, tp, eta=None):
 
 
 def _analyse(data: bytes):
+    from .jobplan import tool_changes
     from .protocol import parse_tools
     text = data.decode("utf-8", "replace")
-    return parse_toolpath(text), parse_tools(text)
+    return parse_toolpath(text), parse_tools(text), tool_changes(text)
 
 
 class Monitor:
@@ -292,6 +293,7 @@ class Monitor:
         self.verified = False     # size checked against the SD listing
         self.png = None
         self.tools = {}
+        self.changes = []         # [(line, tool)] tool changes in the file
         self.updated = 0.0
         self._render_task = None
         self.wco = None              # machine minus work X/Y, from Tier 2 (last known)
@@ -313,10 +315,11 @@ class Monitor:
         if not name:
             return
         if name == self.name:
-            if self.tools and self.hub.jobinfo:
-                self.hub.jobinfo.set_tools(name, self.tools)
+            if (self.tools or self.changes) and self.hub.jobinfo:
+                self.hub.jobinfo.set_tools(name, self.tools, self.changes)
             return
         self.name, self.tp, self.png, self.size, self.verified, self.tools = name, None, None, None, False, {}
+        self.changes = []
         self.hub.hass.async_create_background_task(self._open(name), "makera_companion monitor open")
 
     def on_state(self, state):
@@ -347,12 +350,12 @@ class Monitor:
         self.on_state(self.hub.tracker.state)
 
     async def _load(self, name, data, verified):
-        tp, tools = await self.hub.hass.async_add_executor_job(_analyse, data)
+        tp, tools, changes = await self.hub.hass.async_add_executor_job(_analyse, data)
         if name != self.name:
             return
-        self.tp, self.size, self.verified, self.tools = tp, len(data), verified, tools
+        self.tp, self.size, self.verified, self.tools, self.changes = tp, len(data), verified, tools, changes
         if self.hub.jobinfo:
-            self.hub.jobinfo.set_tools(name, tools)
+            self.hub.jobinfo.set_tools(name, tools, changes)
         if tp is None:
             _LOGGER.info("monitor: %s has no XY moves to draw", name)
             return

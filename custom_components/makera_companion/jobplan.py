@@ -115,3 +115,26 @@ def origin_line(x=0.0, y=0.0) -> str:
     if max(abs(x), abs(y)) > LIMIT_MM:
         raise PlanError("origin offset out of range")
     return f"G10L20P0 X{x:.4f} Y{y:.4f}"
+
+
+def tool_changes(gcode: str):
+    """[(line, tool)] for every tool change in the file, in order: 'T2 M6', 'T2M6', 'M6 T2', or a
+    'T2' line followed later by 'M6'. Line numbers count from 1 (as the machine's status does)."""
+    out = []
+    selected = None
+    for idx, raw in enumerate(gcode.splitlines(), 1):
+        words = _WORD.findall(_strip(raw).upper())
+        tool, change = None, False
+        for letter, value in words:
+            if letter == "T":
+                try:
+                    tool = int(float(value))
+                except ValueError:
+                    tool = None
+            elif letter == "M" and float(value) == 6:
+                change = True
+        if tool is not None:
+            selected = tool
+        if change and selected is not None and selected >= 0:
+            out.append((idx, selected))
+    return out

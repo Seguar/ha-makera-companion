@@ -117,6 +117,12 @@ MANUAL_NUMBERS = [
 JOB_INFO = [
     ("sensor", "job_file", "Job file", {"icon": "mdi:file-cad", "attributes": "job_tools"}),
     ("sensor", "tool_wanted", "Tool wanted (name)", {"icon": "mdi:screwdriver"}),
+    # 'T3: V-bit ... (measured -8.550)', 'Changing T3 -> T0: wired Z probe: ...', 'none / not
+    # measured'; attributes tool, offset_mm, target, changing (needs Tier 2 for the spindle's tool).
+    ("sensor", "tool_current", "Current tool", {"icon": "mdi:screwdriver", "attributes": "tool_current_info"}),
+    # The run's tools in order, '> ' at the current step; attributes steps [{tool, name, line, use,
+    # status}], step, next, warning (first change to the tool already in the spindle: no prompt).
+    ("sensor", "tool_plan", "Tool plan", {"icon": "mdi:format-list-numbered", "attributes": "tool_plan_info"}),
     ("sensor", "height_map_range", "Height map range", {"icon": "mdi:map-marker-distance", "unit": "mm",
                                                          "precision": 3, "attributes": "height_map"}),
 ]

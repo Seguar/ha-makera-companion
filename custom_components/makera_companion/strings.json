@@ -124,6 +124,10 @@
         "config_entry_id": {
           "name": "Machine",
           "description": "Only needed with more than one machine."
+        },
+        "force": {
+          "name": "Force",
+          "description": "Start even when the file's first tool change is to the tool already in the spindle and leveling is off (the machine then neither asks for the tool nor measures it)."
         }
       }
     },

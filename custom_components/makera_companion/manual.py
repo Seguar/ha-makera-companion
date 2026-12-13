@@ -8,13 +8,15 @@ switched off again if this module switched it on.
 import asyncio
 import logging
 import os
+import re
 import time
 
 from homeassistant.exceptions import HomeAssistantError
 
 from .client import (CONFIRM_TOOL, GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, MIN_RPM, UPLOAD_MAX,
                      UPLOAD_SUFFIXES, TransferError, safe_name)
-from .jobplan import LIMIT_MM, PlanError, bounds, m495_line, origin_line
+from .jobplan import LIMIT_MM, PlanError, bounds, m495_line, origin_line, tool_changes
+from .protocol import parse_tools
 
 _LOGGER = logging.getLogger(__name__)
 UNLOCK_MAX_CODE = 21     # firmware halt codes 21+ need a reset or power cycle (Kernel.h)
@@ -124,11 +126,10 @@ class Manual:
         self.hub.notify()
 
     async def start_file(self):
+        """The selected SD file, without leveling; refused like start_job when its first tool
+        change is to the tool already in the spindle."""
         self._check("sd_start")
-        name = self.selected
-        self.hub.tracker.manual(0.0)       # a started file is a job
-        await self.controls._do(lambda s: s.play(name))
-        _LOGGER.info("started %s/%s", GCODES_DIR, name)
+        await self.start_job(self.selected, level=False)
 
     # ---------------------------------------------------------------- agent job steps (services)
     # upload -> (origin) -> start with Z probe + leveling -> confirm manual tool changes. Same
@@ -152,8 +153,9 @@ class Manual:
                                      f"ending in {', '.join(UPLOAD_SUFFIXES)})")
         if content is None:
             data = await self.hub.hass.async_add_executor_job(_read, path)
+        text = data.decode("utf-8", "replace")
         try:
-            box = bounds(data.decode("utf-8", "replace"))
+            box = bounds(text)
         except PlanError as err:
             raise HomeAssistantError(f"Makera: {err}") from err
 
@@ -173,7 +175,10 @@ class Manual:
             await self.hub.monitor.remember(name, data)
         self.hub.notify()
         _LOGGER.info("uploaded %s/%s (%d bytes, %d blocks), cutting area %s", GCODES_DIR, name, len(data), blocks, box)
-        return {"name": name, "bytes": len(data), "area": box}
+        names = parse_tools(text)
+        plan = [{"tool": t, "line": n, "name": names.get(t) or ("wired Z probe" if t == 0 else None)}
+                for n, t in tool_changes(text)]
+        return {"name": name, "bytes": len(data), "area": box, "tools": plan}
 
     async def set_origin(self, x=0.0, y=0.0):
         self._check("origin")
@@ -184,9 +189,11 @@ class Manual:
         await self._send(lambda s: s.console(line), MANUAL_WINDOW_S)
         _LOGGER.info("work origin: %s", line)
 
-    async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0):
+    async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0, force=False):
         """'buffer M495 ...' (Z probe + leveling over the file's cutting area), then 'play'
-        100 ms later, as Makera Studio does. The area is known from this module's upload."""
+        100 ms later, as Makera Studio does. The area is known from this module's upload.
+        Without leveling, refused (unless force) when the file's first tool change is to the tool
+        already in the spindle: the machine would neither ask for it nor measure it."""
         self._check("start")
         if not safe_name(name):
             raise HomeAssistantError(f"Makera: bad file name {name!r}")
@@ -200,9 +207,22 @@ class Manual:
                 line = m495_line(box, points_x, points_y, clearance)
             except PlanError as err:
                 raise HomeAssistantError(f"Makera: {err}") from err
-        self.hub.tracker.manual(0.0)       # a started file is a job
+        changes = []
+        if self.hub.monitor:
+            data = await self.hub.hass.async_add_executor_job(self.hub.monitor._read_cached, name)
+            changes = tool_changes(data.decode("utf-8", "replace")) if data else []
+        first = changes[0][1] if changes else None
+        before = {}
 
         async def seq(s):
+            st = await s.status() or {}
+            before["tool"] = st.get("tool")
+            if not line and not force and first is not None and first >= 0 and st.get("tool") == first:
+                raise HomeAssistantError(
+                    f"Makera: T{first} is already in the spindle and the file's first tool change is to "
+                    f"T{first}: the machine will neither ask for it nor measure it. Check the tool, then "
+                    "start with leveling, or with force: true")
+            self.hub.tracker.manual(0.0)       # a started file is a job
             if line:
                 await s.console(line)
                 await asyncio.sleep(0.1)
@@ -210,6 +230,9 @@ class Manual:
         await self.controls._do(seq)
         if self.hub.jobinfo:
             self.hub.jobinfo.set_file(f"{GCODES_DIR}/{name}")     # tool names before the first prompt
+            grid = re.search(r"I(\d+)J(\d+)", line) if line else None
+            self.hub.jobinfo.set_start(f"{grid.group(1)}x{grid.group(2)}" if grid else ("on" if line else None),
+                                       before.get("tool"))
         _LOGGER.info("started %s/%s%s", GCODES_DIR, name, f" with {line.strip()}" if line else "")
         return {"name": name, "leveling": line.strip() if line else None}
 

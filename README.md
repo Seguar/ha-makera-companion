@@ -85,12 +85,17 @@ Notes:
   `held: true`). Untested on a real machine so far.
 - **Job services** (manual control): `makera_companion.upload_file`
   (`path` in an allowed folder such as `/media`, optional `name`, or `content` with the G-code
-  text and a `name`; returns the file's cutting area), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
-  `start_job` (`name`, `leveling` default on, optional `points_x`/`points_y`, `clearance`) and
+  text and a `name`; returns the file's cutting area and its tool changes in order), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
+  `start_job` (`name`, `leveling` default on, optional `points_x`/`points_y`, `clearance`, `force`) and
   `confirm_tool_change`. Leveling covers the extent of the file's G1/G2/G3 moves with Studio's
   defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
   must have been uploaded with `upload_file` (the area is remembered across restarts; the machine cannot send a file back). Files using G91 or inches are refused. The
   machine still asks for the probe and each tool; someone has to change them.
+- **Same tool, no prompt:** when the file's first tool change is to the tool already in the
+  spindle, the machine neither asks for it nor measures it. Without leveling, `start_job` and
+  the SD start button then refuse to start (the file must be known: uploaded through HA, or
+  played before); `force: true` starts anyway. With leveling the probe (T0) comes first, so the
+  tool is asked for and measured.
 - **Restart inside a job:** a file started again within the job-end window (Idle for at least
   20 s, then a tool prompt) stays part of the same job, but its new probing is read and
   announced again.
@@ -107,6 +112,14 @@ Notes:
   the file's tool list (Makera Studio's `;@MKR|TOOL` lines, `(T2: name)` comments, Fusion's tool
   table); T0 is the wired Z probe.
   `sensor.makera_z1p_job_file` lists them in its `job_tools` attribute.
+- **Current tool and tool plan:** `sensor.makera_z1p_tool_current` says what is in the spindle
+  (`T0: wired Z probe (measured -5.123)`, `none / not measured`) or the change in progress
+  (`Changing T0: wired Z probe -> T3: V-bit 30 deg: measuring on the tool sensor`).
+  `sensor.makera_z1p_tool_plan` lists the run's tools in order, the current one marked `>`:
+  `T0: wired Z probe (leveling 5x9) -> > T3: V-bit 30 deg (cut) -> T1: flat 0.8 (cut)`. Its
+  attributes hold the steps (tool, file line, use, done / current / next), the next tool and a
+  `warning` when the job started with its first tool already in. Both need *Tier 2 status* for
+  the active tool and the line being played.
 - **Job end:** a job closes at once when it ends on its own (the file has stopped playing and
   the machine is Idle a few seconds later), after Stop or after the emergency stop; the
   job-end window applies only to Idle gaps with no known cause.
@@ -131,7 +144,7 @@ Notes:
 | `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine is online and not in Alarm) |
 | `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
-| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_height_map_range`; `image.makera_z1p_height_map`, `image.makera_z1p_monitor` | controls |
+| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`; `image.makera_z1p_height_map`, `image.makera_z1p_monitor` | controls |
 | `button.makera_z1p_jog_x_plus` … `_jog_z_minus`, `_home`, `_park`, `_spindle_on`, `_spindle_off`, `_sd_refresh`, `_sd_start`, `_unlock` (only in Alarm; attribute `halt_reason`); `select.makera_z1p_jog_step` / `_jog_speed` / `_sd_file`; `number.makera_z1p_spindle_speed` | manual control |
 | `sensor.makera_z1p_progress`, `_eta`, `_tool`, `_target_tool`, `_spindle_rpm`, `_feed`, `_halt_reason`, … | Tier 2 |
 
@@ -150,10 +163,10 @@ the entities like any other state:
 
 | The agent wants to | It calls or reads |
 |---|---|
-| put a G-code file on the machine | `makera_companion.upload_file` with `content` (the G-code text) and `name`; the answer is the file's cutting area |
+| put a G-code file on the machine | `makera_companion.upload_file` with `content` (the G-code text) and `name`; the answer is the file's cutting area and its tool changes |
 | set where the job sits on the stock | `makera_companion.set_work_origin` (`x`, `y` at the current position) |
 | start it with Z probe and auto-leveling over that area | `makera_companion.start_job` (`name`, `leveling`) |
-| know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`) |
+| know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`), `_tool_current`, `_tool_plan` |
 | judge the probing | `sensor.makera_z1p_height_map_range` (attributes `grid`, `noise_mm`, `step_mm`, `noisy`) |
 | say the tool is in | `makera_companion.confirm_tool_change` |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |

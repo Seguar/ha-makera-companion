@@ -18,7 +18,8 @@ SCHEMAS = {
                              vol.Optional("leveling", default=True): cv.boolean,
                              vol.Optional("points_x"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
                              vol.Optional("points_y"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
-                             vol.Optional("clearance", default=5.0): vol.All(vol.Coerce(float), vol.Range(min=1, max=20))}),
+                             vol.Optional("clearance", default=5.0): vol.All(vol.Coerce(float), vol.Range(min=1, max=20)),
+                             vol.Optional("force", default=False): cv.boolean}),
     "confirm_tool_change": vol.Schema(BASE),
 }
 
@@ -47,7 +48,7 @@ async def _origin(call):
 async def _start(call):
     d = call.data
     return await _manual(call.hass, call).start_job(d["name"], d["leveling"], d.get("points_x"),
-                                                    d.get("points_y"), d["clearance"])
+                                                    d.get("points_y"), d["clearance"], d["force"])
 
 
 async def _confirm(call):

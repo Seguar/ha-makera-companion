@@ -116,8 +116,8 @@ async def test_upload_and_start_with_leveling(hass, machine, tmp_path, size):
     with patch.object(CL, "CONTROL_PORT", machine.port):
         entry, hub = await _idle(hass, machine, tmp_path)
         res = await call(hass, "upload_file", path=str(tmp_path / "board.cnc"))
-        assert res == {"name": "board.cnc", "bytes": len(data), "area": [0.0, 0.0, 110.0, 170.0]} or \
-            res == {"name": "board.cnc", "bytes": len(data), "area": (0.0, 0.0, 110.0, 170.0)}
+        assert {**res, "area": list(res["area"])} == {"name": "board.cnc", "bytes": len(data),
+                                                      "area": [0.0, 0.0, 110.0, 170.0], "tools": []}
         assert machine.files == {"/sd/gcodes/board.cnc": data}
         assert hub.manual.selected == "board.cnc"
         await call(hass, "set_work_origin", x=1.5)
@@ -269,3 +269,54 @@ async def test_job_closes_when_no_file_plays(hass, machine, tmp_path, playing):
                 break
         assert hub.tracker.job_active is playing
         assert "progress" in machine.lines
+
+
+SAME = "(T2: V-bit 30 deg)\n(T1: flat 0.8)\nG21 G90\nT2M6\nG0 X0 Y0 Z5\nG1 Z-0.1 F100\nG1 X10 Y20\nT1 M6\nG1 X30 Y20\nM30\n"
+
+
+async def test_start_refused_when_the_first_tool_is_already_in(hass, machine, tmp_path):
+    """The fake machine has T2 in the spindle; the file's first change is T2M6: without leveling the
+    machine would neither ask for the tool nor measure it, so start_job (and the SD start button)
+    refuse unless force is set."""
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        res = await call(hass, "upload_file", content=SAME, name="same.cnc")
+        assert res["tools"] == [{"tool": 2, "line": 4, "name": "V-bit 30 deg"},
+                                {"tool": 1, "line": 8, "name": "flat 0.8"}]
+        machine.lines.clear()
+        with pytest.raises(HomeAssistantError, match="T2 is already in the spindle"):
+            await call(hass, "start_job", name="same.cnc", leveling=False)
+        with pytest.raises(HomeAssistantError, match="T2 is already in the spindle"):
+            await hass.services.async_call("button", "press", {"entity_id": "button.makera_z1p_sd_start"},
+                                           blocking=True)
+        assert machine.lines == [] and not hub.tracker.job_active
+        await call(hass, "start_job", name="same.cnc", leveling=False, force=True)
+        assert machine.lines == ["play /sd/gcodes/same.cnc"]
+        assert hub.jobinfo.tool_at_start == 2 and hub.jobinfo.leveling is None
+        await _changes_known(hub)
+        assert hub.jobinfo.plan()[1]["warning"].startswith("T2 is already active")
+
+
+async def test_start_with_leveling_measures_the_first_tool(hass, machine, tmp_path):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        await call(hass, "upload_file", content=SAME, name="same.cnc")
+        machine.lines.clear()
+        res = await call(hass, "start_job", name="same.cnc")             # T0 first: T2 is asked for
+        assert machine.lines[-1] == "play /sd/gcodes/same.cnc" and res["leveling"]
+        assert hub.jobinfo.leveling == "3x3"                             # a 30 x 20 mm area
+        await _changes_known(hub)
+        text, info = hub.jobinfo.plan()
+        assert text.endswith("T0: wired Z probe (leveling 3x3) -> T2: V-bit 30 deg (cut) -> T1: flat 0.8 (cut)")
+        assert info["warning"] is None
+
+
+async def _changes_known(hub):
+    """The monitor reads the started file from its cache and hands its tool changes to JobInfo."""
+    for _ in range(100):
+        if hub.jobinfo.changes:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("tool changes never reached JobInfo")

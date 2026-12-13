@@ -104,7 +104,8 @@ async def test_sd_list_and_start(hass, machine):
                                        {"entity_id": "select.makera_z1p_sd_file", "option": "lg12-left.cnc"},
                                        blocking=True)
         await press(hass, "sd_start")
-        assert machine.sent() == ["ls -s /sd/gcodes", "play /sd/gcodes/lg12-left.cnc"]
+        # '?' first: the tool in the spindle (start refuses a file whose first change is to it)
+        assert machine.sent() == ["ls -s /sd/gcodes", "?", "play /sd/gcodes/lg12-left.cnc"]
         with pytest.raises(Exception):
             await hass.services.async_call("select", "select_option",
                                            {"entity_id": "select.makera_z1p_sd_file", "option": "../x.nc"},

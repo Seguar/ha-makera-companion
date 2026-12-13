@@ -84,3 +84,69 @@ def test_cat_only_gcode_files():
     for bad in ["/sd/config.txt", "/sd/gcodes/../config.txt", "/sd/gcodes/a b.nc", "x.nc"]:
         with pytest.raises(ValueError):
             CL.cat_frame(bad)
+
+
+class _Hub:
+    """Just what JobInfo reads: a Tier 2 status, the tracker's state and job flag."""
+    def __init__(self, status=None, state="Idle", job=False):
+        from types import SimpleNamespace
+        self.status = status or {}
+        self.tier2 = SimpleNamespace(fresh=lambda: bool(self.status))
+        self.tracker = SimpleNamespace(state=state, job_active=job)
+        self.monitor = None
+
+    def notify(self):
+        pass
+
+    def save_soon(self):
+        pass
+
+
+def _info(status, state="Run", job=True, leveling="5x9", at_start=3):
+    hub = _Hub(status, state, job)
+    ji = JI.JobInfo(hub)
+    ji.file = "/sd/gcodes/board.cnc"
+    ji.set_tools("board.cnc", {3: "V-bit 30 deg", 1: "flat 0.8"}, [(5, 3), (40, 3), (90, 1)])
+    ji.set_start(leveling, at_start)
+    return hub, ji
+
+
+def test_current_tool_and_plan():
+    hub, ji = _info({"tool": 0, "tool_offset": -5.123, "target_tool": 0, "played_lines": 2})
+    assert ji.current()[0] == "T0: wired Z probe (measured -5.123)"
+    text, info = ji.plan()
+    assert text == "> T0: wired Z probe (leveling 5x9) -> T3: V-bit 30 deg (cut) -> T1: flat 0.8 (cut)"
+    assert [s["status"] for s in info["steps"]] == ["current", "next", "next"]
+    assert info["next"] == "T3: V-bit 30 deg" and info["warning"] is None
+
+    hub.status = {"tool": 0, "tool_offset": -5.123, "target_tool": 3, "played_lines": 5}
+    assert ji.current()[0] == "Changing T0: wired Z probe -> T3: V-bit 30 deg: measuring on the tool sensor"
+    hub.tracker.state, ji.wanted = "Tool", 3
+    assert ji.current()[0] == "Changing T0: wired Z probe -> T3: V-bit 30 deg: fit it and confirm"
+    assert ji.current()[1]["changing"] is True
+
+    hub.tracker.state = "Run"
+    hub.status = {"tool": 3, "tool_offset": -9.989, "target_tool": 3, "played_lines": 60}
+    text, info = ji.plan()
+    assert text.startswith("T0: wired Z probe (leveling 5x9) -> > T3: V-bit 30 deg (cut)")
+    assert info["step"] == 1 and info["next"] == "T1: flat 0.8"
+
+    hub.status = {"tool": -1, "tool_offset": 0.0, "target_tool": -1}
+    assert ji.current()[0] == "none / not measured"
+    hub.status = {}
+    assert ji.current()[0] == "unknown (needs Tier 2 status)"
+    hub.tracker.job_active = False
+    assert ji.plan()[1]["step"] is None                      # outside a job: no current step
+
+
+def test_same_tool_warning():
+    hub, ji = _info({"tool": 3, "tool_offset": -9.9, "target_tool": 3}, leveling=None, at_start=3)
+    text, info = ji.plan()
+    assert text.startswith("> T3: V-bit 30 deg (cut)")
+    assert info["warning"] == "T3 is already active: NO prompt, NO measurement - is the right tool in?"
+    ji.set_start(None, 2)                                    # another tool was in: it will ask
+    assert ji.plan()[1]["warning"] is None
+    ji.set_start("5x9", 3)                                   # leveling probes first, then asks
+    assert ji.plan()[1]["warning"] is None
+    ji.on_event("finished")
+    assert ji.leveling is None and ji.tool_at_start is None

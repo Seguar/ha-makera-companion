@@ -14,6 +14,7 @@ def load(name):
 P = load("protocol")
 HM = load("heightmap")
 J = load("jobs")
+JP = load("jobplan")
 
 
 class Protocol(unittest.TestCase):
@@ -86,6 +87,14 @@ class JobDetails(unittest.TestCase):
         head = ("(1001)\n(T1  1/8 flat  Makera  3.175FE  D=3.175 CR=0 FL=12 - ZMIN=-1.6 - flat end mill)\n"
                 "(T4    D=0.8 CR=0 - ZMIN=-1.7 - drill)\nT1M6\n")
         self.assertEqual(P.parse_tools(head), {1: "1/8 flat Makera 3.175FE", 4: "drill \u00d80.8"})
+
+
+class ToolChanges(unittest.TestCase):
+    def test_forms_and_comments(self):
+        g = ("(T2: V-bit)\n; T5 M6 in a comment\nT2M6\nG0 X1\nT3 (next)\nM6\nM6 T4\n"
+             "(T9M6)\nG1 X2\nT2 M6 ; back\nT-1 M6\n")
+        self.assertEqual(JP.tool_changes(g), [(3, 2), (6, 3), (7, 4), (10, 2)])
+        self.assertEqual(JP.tool_changes("G0 X1\nT1\nG1 X2\n"), [])         # selected, never changed
 
 
 class HeightMap(unittest.TestCase):
