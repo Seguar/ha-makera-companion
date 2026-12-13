@@ -3,7 +3,7 @@ import argparse
 import json
 import os
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
@@ -18,8 +18,9 @@ JOBS, TOOLS, MAPS = [PREFIX + key for key in ("job_started", "tool_current", "he
 
 def history(days):
     start = datetime.now(timezone.utc) - timedelta(days=days)
-    params = urlencode({"filter_entity_id": ",".join([JOBS, TOOLS, MAPS]), "significant_changes_only": "0"})
-    url = os.environ["HA_URL"].rstrip("/") + "/api/history/period/" + start.isoformat() + "?" + params
+    params = urlencode({"filter_entity_id": ",".join([JOBS, TOOLS, MAPS]), "significant_changes_only": "0",
+                        "end_time": datetime.now(timezone.utc).isoformat()})   # default end: start + 1 day
+    url = os.environ["HA_URL"].rstrip("/") + "/api/history/period/" + quote(start.isoformat()) + "?" + params
     request = Request(url, headers={"Authorization": "Bearer " + os.environ["HA_TOKEN"]})
     with urlopen(request, timeout=60) as response:
         return json.load(response)
