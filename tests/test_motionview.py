@@ -51,6 +51,17 @@ class Picture(unittest.TestCase):
         self.assertIn(V.CUT, colours)
         self.assertIn(V.PASSED, colours)
 
+    def test_history_and_obstacles(self):
+        model = M.Model(dict(obstacles=[T.Obstacles.clamp]))
+        old, _ = sim_of("G0 X10 Y20\nG1 Z-1\nG1 X30", T.OVER_BOARD)
+        sim = M.Sim(model, T.BOARD, T.OVER_BOARD, previous=old.cuts)
+        sim.trace = []
+        with self.assertRaises(M.MotionError) as caught:
+            sim.run("G0 X20 Y10\nG1 Z-1\nG1 Y30")
+        img = Image.open(io.BytesIO(V.render(sim, model, caught.exception)))
+        colours = {c for _n, c in img.getcolors(1 << 16)}
+        self.assertTrue({V.OLD_CUT, V.KEEP_FILL, V.REFUSED} <= colours)
+
     def test_unmodelled_code(self):
         sim, err = sim_of("G90 G54\nG0 X50 Y50\nG38.2 Z-5 F50\n", T.OVER_BOARD)
         self.assertIsNone(sim.attempt)

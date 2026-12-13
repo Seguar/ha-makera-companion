@@ -200,3 +200,62 @@ def test_console_allow_list():
     for bad in ("G0 Z5", "G1 X1 Y1", "M498.2", "G90 G54 G0 Z5.0000\nM498.2", "G53 G0 Z-1.000 X5", "$X"):
         with pytest.raises(ValueError):
             CL.console_frame(bad)
+
+
+async def test_cut_history(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        _, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        guard = hub.manual.guard
+        await call(hass, "upload_file", content=PROGRAM, name="cut.cnc")
+        result = await svc(hass, "check_job", name="cut.cnc")
+        assert result["passed"] and result["unknown_width"] == ["T3"]
+        assert guard.snapshot() is None
+        await svc(hass, "start_job", name="cut.cnc")
+        saved = json.loads(json.dumps(guard.snapshot()))
+        assert saved["cuts"]
+        guard.restore(saved)
+        assert guard.board is None
+        machine.lines.clear()
+        assert "overlap" in (await svc(hass, "check_job", name="cut.cnc"))["reason"]
+        with pytest.raises(HomeAssistantError, match="overlap"):
+            await svc(hass, "start_job", name="cut.cnc")
+        assert (await svc(hass, "check_job", name="cut.cnc", overlap=True))["passed"]
+        assert machine.lines == []
+        await svc(hass, "start_job", name="cut.cnc", overlap=True)
+        assert machine.lines[-1] == "play /sd/gcodes/cut.cnc"
+        await svc(hass, "set_board", name="one")
+        assert not guard.cuts.rows
+        await svc(hass, "start_job", name="cut.cnc")
+        named = guard.snapshot()
+        await svc(hass, "set_board", name="one")
+        assert guard.snapshot()["cuts"] == named["cuts"]
+        await svc(hass, "set_board", name="one", clear=True)
+        assert not guard.cuts.rows
+        guard.restore(named)
+        assert guard.cuts.rows
+        await svc(hass, "set_board", name="two")
+        assert not guard.cuts.rows
+        await hass.async_block_till_done()
+
+
+async def test_failed_play_and_obstacle(hass, machine, tmp_path, model_file):
+    over_board(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        _, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        await call(hass, "upload_file", content="G0 Z5\nG0 X50 Y75\nG1 X120 Y75\n", name="travel.cnc")
+        await call(hass, "upload_file", content=PROGRAM, name="cut.cnc")
+        with patch.object(CL.Session, "play", side_effect=OSError("play failed")):
+            with pytest.raises(HomeAssistantError, match="play failed"):
+                await svc(hass, "start_job", name="cut.cnc")
+        assert hub.manual.guard.snapshot() is None
+        clamp = dict(name="clamp", x0=-85, x1=-84, y0=-120, y1=-119, top_mz=-56)
+        config = dict(MODEL, off_board="clear", obstacles=[clamp])
+        await hass.async_add_executor_job(model_file.write_text, json.dumps(config))
+        result = await svc(hass, "check_job", name="travel.cnc", leveling=False)
+        assert not result["passed"] and "clamp" in result["reason"]
+        clamp["top_mz"] = -58
+        await hass.async_add_executor_job(model_file.write_text, json.dumps(config))
+        assert (await svc(hass, "check_job", name="travel.cnc", leveling=False))["passed"]

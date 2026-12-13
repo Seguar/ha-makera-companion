@@ -13,7 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import DOMAIN
-from .motion import (Board, Model, MotionError, Sim, top_line, xy_line, z_feed_line, z_rapid_line)
+from .motion import (Board, Cuts, Model, MotionError, Sim, top_line, xy_line, z_feed_line, z_rapid_line)
 
 _LOGGER = logging.getLogger(__name__)
 MODEL_FILE = "machine.json"
@@ -25,6 +25,7 @@ PICTURES_KEPT = 30
 class Guard:
     def __init__(self, hub, controls):
         self.hub, self.controls = hub, controls
+        self.cuts = Cuts()
         self.board = None            # {"name", "rect": [x0, y0, x1, y1] machine X/Y, "set_at"}
         self.active = False          # machine.json was found at the last check
         self.last_refusal = None     # {"at", "action", "reason"}
@@ -72,9 +73,17 @@ class Guard:
         return Board.at_origin(wco, model.board_size, name="default at G54 0,0")
 
     def snapshot(self):
-        return self.board
+        if not self.board and not self.cuts.rows:
+            return None
+        return {**(self.board or {}), "cuts": self.cuts.snapshot()}
+
+    def record(self, sim):
+        self.cuts = self.cuts.merged(sim.cuts)
+        self.hub.save_soon()
 
     def restore(self, saved):
+        if isinstance(saved, dict):
+            self.cuts = Cuts(saved.get("cuts", []))
         if (isinstance(saved, dict) and isinstance(saved.get("name"), str)
                 and isinstance(saved.get("rect"), list) and len(saved["rect"]) == 4
                 and all(isinstance(v, (int, float)) and abs(v) <= SIZE_LIMIT for v in saved["rect"])):
@@ -116,6 +125,7 @@ class Guard:
         self.png = png
         self.last_check = {"at": time.time(), "action": action, "passed": err is None,
                            "reason": str(err) if err is not None else None,
+                           "unknown_width": sorted(sim.unknown),
                            "min_z": sim.min_z, "moves": sim.moves, "path": path}
         self.hub.notify()
         return path
@@ -137,10 +147,10 @@ class Guard:
         raise HomeAssistantError(f"Makera: motion guard refused {action}: {reason}")
 
     # ---------------------------------------------------------------- checks
-    def check_program(self, model, status, gcode, level_area=None, level_height=5.0):
+    def check_program(self, model, status, gcode, level_area=None, level_height=5.0, overlap=False):
         """Raises MotionError (its .sim has the moves up to the refusal). Runs in an executor
         (long files). Returns run()'s result with "sim" for the picture."""
-        sim = Sim(model, self.board_for(model, status), status, level_area, level_height)
+        sim = Sim(model, self.board_for(model, status), status, level_area, level_height, self.cuts, overlap)
         sim.trace = []
         res = sim.run(gcode)
         res["sim"] = sim
@@ -158,7 +168,7 @@ class Guard:
         sim.move(1, machine=True, **kw)
 
     # ---------------------------------------------------------------- set_board
-    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0):
+    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False):
         model = await self.model()
         if model is None:
             raise HomeAssistantError(f"Makera: the motion guard is off (no {DOMAIN}/{MODEL_FILE})")
@@ -175,6 +185,8 @@ class Guard:
             raise HomeAssistantError("Makera: the machine's position is unknown")
         wco = (mpos[0] - status["wpos_x"], mpos[1] - status["wpos_y"])
         board = Board.at_origin(wco, size, x, y, name)
+        if clear or not self.board or self.board["name"] != name:
+            self.cuts = Cuts()
         self.board = {"name": str(name)[:64], "rect": board.as_list(), "set_at": time.time()}
         self.hub.save_soon()
         self.hub.notify()

@@ -137,5 +137,109 @@ class Rules(unittest.TestCase):
         self.assertEqual(MODEL.keepout_at(-8.74, -13.23), "tool sensor")
 
 
+
+class CutHistory(unittest.TestCase):
+    def simulate(self, program, previous=None, overlap=False):
+        sim = M.Sim(MODEL, BOARD, OVER_BOARD, previous=previous, overlap=overlap)
+        sim.run(program)
+        return sim
+
+    def test_width(self):
+        self.assertEqual(M.tool_sizes("(T1: flat 3.175 mm)\n(T2  end mill D=0.8 CR=0)"),
+                         {1: (1.5875, 0), 2: (0.4, 0)})
+        self.assertEqual(run("G1 Z-1")["unknown_width"], ["T5"])
+        edge = "(T5: Corn 0.8 mm)\nG0 X0.4 Y10\nG1 Z-1"
+        run(edge)
+        with self.assertRaisesRegex(M.MotionError, "tool edge"):
+            run(edge + "\nG1 X0.39")
+        v = "(T3: V-bit 30 deg x 0.1 mm)\nT3M6\nG0 X0.32 Y10\nG1 Z-1"
+        run(v)
+        with self.assertRaisesRegex(M.MotionError, "tool edge"):
+            run(v + "\nG1 Z-1.1")
+
+    def test_overlap(self):
+        line = "(T5: Corn 0.8 mm)\nG0 X10 Y20\nG1 Z-1\nG1 X30"
+        old = self.simulate(line + "\nG1 X10").cuts
+        previous = M.Cuts(old.snapshot())
+        self.assertEqual(previous.rows, old.rows)
+        self.assertTrue(list(previous.spans()))
+        with self.assertRaisesRegex(M.MotionError, "overlap"):
+            self.simulate(line, previous)
+        self.simulate(line, previous, True)
+        self.simulate("G0 Z2\nG0 X10 Y20\nG1 X30 Z0", previous)
+        self.simulate(line.replace("Y20", "Y22"), previous)
+        with self.assertRaisesRegex(M.MotionError, "overlap"):
+            self.simulate(line.replace("Y20", "Y20.7"), previous)
+        with self.assertRaisesRegex(M.MotionError, "overlap") as caught:
+            self.simulate("G0 X20 Y10\nG1 Z-1\nG1 Y30", previous)
+        self.assertAlmostEqual(caught.exception.sim.hit[1] - WCO[1], 19.6, delta=0.4)
+
+    def test_machine_coordinates_and_union(self):
+        first = self.simulate("G0 X10 Y20\nG1 Z-1").cuts
+        second = self.simulate("G0 X30 Y20\nG1 Z-1").cuts
+        previous = first.merged(second)
+        shifted = dict(OVER_BOARD, wpos_x=OVER_BOARD["wpos_x"] - 5)
+        for x in (5, 25):
+            sim = M.Sim(MODEL, BOARD, shifted, previous=previous)
+            with self.assertRaisesRegex(M.MotionError, "overlap"):
+                sim.run(f"G0 X{x} Y20\nG1 Z-1")
+        M.Sim(MODEL, BOARD, shifted, previous=previous).run("G0 X10 Y20\nG1 Z-1")
+        with self.assertRaisesRegex(M.MotionError, "tool edge"):
+            self.simulate("(T5: flat 2 mm)\nG0 X0 Y20\nG1 Z-1", previous, True)
+
+    def test_ramp_and_arcs(self):
+        ramp = self.simulate("G0 X10 Y10\nG0 Z1\nG1 X30 Z-1")
+        self.simulate("G0 X15 Y10\nG1 Z-1", ramp.cuts)
+        with self.assertRaisesRegex(M.MotionError, "overlap"):
+            self.simulate("G0 X25 Y10\nG1 Z-1", ramp.cuts)
+        for code in ("G2", "G3"):
+            arc = self.simulate("G0 X10 Y10\nG1 Z-1\n" + code + " I5 J0")
+            with self.assertRaisesRegex(M.MotionError, "overlap"):
+                self.simulate("G0 X15 Y15\nG1 Z-1", arc.cuts)
+            self.simulate("G0 X15 Y10\nG1 Z-1", arc.cuts)
+
+
+class Obstacles(unittest.TestCase):
+    clamp = dict(name="clamp", x0=WCO[0]+105, y0=WCO[1]+74, x1=WCO[0]+106, y1=WCO[1]+76, top_mz=-55)
+    model = M.Model(dict(obstacles=[clamp], off_board="clear"))
+
+    def test_crossing(self):
+        run("G0 Z8\nG0 X120", model=self.model)
+        with self.assertRaisesRegex(M.MotionError, "clamp"):
+            run("G0 Z7\nG0 X120", model=self.model)
+        with self.assertRaisesRegex(M.MotionError, "outside"):
+            run("G0 Z8\nG0 X120", model=M.Model(dict(obstacles=[self.clamp])))
+        with self.assertRaisesRegex(M.MotionError, "outside"):
+            run("G0 Z8\nG0 X120\nG1 Z7", model=self.model)
+        with self.assertRaisesRegex(M.MotionError, "outside"):
+            run("T2M6\nG0 Z8\nG0 X120", model=self.model)
+        with self.assertRaisesRegex(M.MotionError, "outside"):
+            run("G0 Z8\nG0 X120 Z7", model=self.model)
+
+    def test_circle_and_keepout(self):
+        circle = dict(name="screw", x=WCO[0]+110, y=WCO[1]+75, r=0.1)
+        model = M.Model(dict(off_board="clear", obstacles=[dict(circle, top_mz=-55)], obstacle_margin_mm=4))
+        with self.assertRaisesRegex(M.MotionError, "screw"):
+            run("G0 Z8\nG0 X120", model=model)
+        run("G0 Z10\nG0 X120", model=model)
+        with self.assertRaisesRegex(M.MotionError, "keep-out"):
+            run("G0 Z10\nG0 X120", model=M.Model(dict(off_board="clear", keepouts=[circle])))
+
+    def test_height_at_crossing(self):
+        obstacle = dict(self.clamp, x0=WCO[0] + 59, x1=WCO[0] + 61)
+        model = M.Model(dict(obstacles=[obstacle]))
+        run("G0 Z10\nG1 X90 Z4", model=model)
+        with self.assertRaisesRegex(M.MotionError, "clamp"):
+            run("G0 Z4\nG1 X90 Z10", model=model)
+        with self.assertRaisesRegex(M.MotionError, "clamp"):
+            run("G0 X60\nG0 Z5", model=model)
+
+    def test_invalid(self):
+        for data in (dict(off_board="yes"), dict(obstacle_margin_mm=-1),
+                     dict(obstacles=[dict(self.clamp, x1=-300)])):
+            with self.assertRaises(ValueError):
+                M.Model(data)
+
+
 if __name__ == "__main__":
     unittest.main()

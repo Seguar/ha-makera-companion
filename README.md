@@ -94,7 +94,7 @@ Notes:
 - **Motion guard** (manual control; on when `/config/makera_companion/machine.json` exists):
   `start_job` and the jog buttons are first walked through a simulator, starting from the
   machine's real position (a `?` read in the same connection), and refused when a move could
-  hit something. Below the machine's top, the head may only move or descend over the board
+  hit something. By default, below the machine's top, the head may only move or descend over the board
   outline; everything outside it counts as tall (fences, screws, the tool sensor). Also refused:
   a `G0` X/Y move below `travel_min_work_z`, a `G0` ending below `rapid_min_work_z` over the
   board, anything below `-max_depth_mm`, and motion the guard does not model (`G38.x`, `G91`,
@@ -111,24 +111,40 @@ Notes:
   check (programs only). The guard needs the file's G-code, so the file must have been uploaded
   through HA or played before.
 
+  **Cuts on this board.** After a checked start sends `play`, the guard records all planned
+  feed cuts (`G1`, `G2`, `G3` below work Z0), even if the job later stops early. A dry run,
+  refused start or start with `force_motion: true` adds nothing. The record survives a restart.
+  It uses a 0.1 mm grid in machine X/Y, so changing the work origin leaves earlier cuts in
+  place. Rounding can flag very close passes as overlaps. A repeat at the same origin also
+  counts. Travel above Z0 can cross old cuts. For an intentional second pass, give
+  `overlap: true` to `check_job` or `start_job`. This skips only the overlap check.
+
+  Both the board edge and earlier cuts are checked with the tool radius. The guard reads
+  tool comments such as `(T2: Corn 0.8 mm)`, `(T1: flat 3.175 mm)` and Fusion's `D=`
+  diameters. For `(T3: V-bit 30 deg x 0.1 mm)` the radius is half the tip width plus
+  the cut depth times the tangent of half the included angle. A cut whose edge extends
+  beyond the board is refused. Tools without a usable width count as zero width and appear
+  in the `unknown_width` list in the check result.
+
   **Motion check picture:** `image.makera_z1p_motion_check` draws the guard's last check (a
   start, a refusal or a `check_job` dry run). On the left, the simulated moves from above in
   machine X/Y: the board outline, the keep-outs, the start (the real position, or the leveling
   area), travel at the machine's top in light grey, rapids below the top in orange, feeds above
   Z0 in light blue, cuts in dark blue. The refused move is thick red with a cross where it goes
-  wrong. On the right, work Z move by move against the board top (Z0), the lowest rapid height
-  and the deepest allowed cut. Each picture is also saved in `/media/makera_companion/motion`
+  wrong. Earlier cuts are grey, with a cross at the first overlap on refusal. Obstacles
+  show their name and top in machine Z. On the right, the work Z profile shows each move
+  against Z0, the lowest rapid height and the deepest allowed cut. Each picture is also saved in `/media/makera_companion/motion`
   (the last 30); the event's `picture` attribute is its path, for a notification.
 
   ![Motion check: demo.cnc started from the park position without leveling, refused at its first G0 Z5 over the tool sensor](docs/images/motion_check_refused.png)
   ![Motion check: demo.cnc with leveling, passed](docs/images/motion_check_passed.png)
 
-  - `check_job` (`name`, `leveling`, `points_x`, `points_y`, `clearance` as in `start_job`)
+  - `check_job` (`name`, `leveling`, `points_x`, `points_y`, `clearance`, `overlap` as in `start_job`)
     runs the same check from the machine's real position without starting anything: it reads
     the status only. The answer is `passed`, the refused `line` and `reason`, or the deepest
     work Z, and the picture's path.
 
-  `machine.json` (all keys optional; machine X/Y in MPos, heights as work Z over the copper):
+  All `machine.json` keys are optional. X/Y and `_mz` values use machine coordinates.
 
   ```json
   {"safe_top_mz": -2.0, "clearance_z": -1.0, "park": [-11.6, -14.6],
@@ -137,11 +153,29 @@ Notes:
    "max_depth_mm": 3.0, "max_lower_feed": 300}
   ```
 
-  Keep-outs only name the obstacle in a refusal. Measure your own positions; the values above
-  are this machine's firmware defaults (clearance, and the tool measuring point anchor1 + 181).
-  - `set_board` (`name`, optional `width`, `height`, `x`, `y`) records the board outline in
+  Measure your own positions. Keep-outs block travel and descent below the machine top.
+  The optional settings below describe a bed with a clamp and a screw. All coordinates
+  and `top_mz` here are machine coordinates in mm.
+
+  ```json
+  {"off_board": "clear", "obstacle_margin_mm": 2,
+   "obstacles": [
+     {"name": "clamp", "x0": -80, "y0": -100, "x1": -72, "y1": -90, "top_mz": -42},
+     {"name": "screw", "x": -60, "y": -90, "r": 4, "top_mz": -50}
+   ]}
+  ```
+
+  With the default `"off_board": "tall"`, listing obstacles keeps the usual board limits.
+  Use `"clear"` only if the rest of the bed is clear. This allows X/Y travel off the board
+  below the machine top with a known tool offset. The tip must stay above each obstacle's
+  top plus `obstacle_margin_mm` (default 2 mm). Off-board descents are still refused.
+  After leveling or a tool change the offset is unknown, so off-board travel and crossings
+  of listed obstacles require the machine top.
+
+  - `set_board` (`name`, optional `width`, `height`, `x`, `y`, `clear`) records the board outline in
     machine coordinates at the current work origin. Without a record, the default size at
-    G54 0,0 is used.
+    G54 0,0 is used and its cuts are also saved. A different name starts a fresh record.
+    Reusing the current name keeps the cuts unless you give `clear: true`.
   - `safe_move_to` (`x`, `y`, `z_above_work` default 5) goes up to the clearance Z, across to
     work X/Y at the top, and down to work Z `z_above_work` only over the board. Otherwise it
     stays at the top and says so in its response.
@@ -224,10 +258,11 @@ the entities like any other state:
 |---|---|
 | put a G-code file on the machine | `makera_companion.upload_file` with `content` (the G-code text) and `name`; the answer is the file's cutting area and its tool changes |
 | set where the job sits on the stock | `makera_companion.set_work_origin` (`x`, `y` at the current position) |
-| start it with Z probe and auto-leveling over that area | `makera_companion.start_job` (`name`, `leveling`) |
+| start it with Z probe and auto-leveling over that area | `makera_companion.start_job` (`name`, `leveling`, optional `overlap`) |
 | know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`), `_tool_current`, `_tool_plan` |
 | judge the probing | `sensor.makera_z1p_height_map_range` (attributes `grid`, `noise_mm`, `step_mm`, `noisy`) |
-| check a file's moves before starting it | `makera_companion.check_job` (`name`, `leveling`); the picture is `image.makera_z1p_motion_check` |
+| check a file's moves before starting it | `makera_companion.check_job` (`name`, `leveling`, optional `overlap`); the picture is `image.makera_z1p_motion_check` |
+| record a board or clear earlier cuts | `makera_companion.set_board` (`name`, optional `width`, `height`, `x`, `y`, `clear`) |
 | move over the work without hitting anything | `makera_companion.safe_move_to`, then `safe_lower` for a touch-off |
 | say the tool is in | `makera_companion.confirm_tool_change` |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |
