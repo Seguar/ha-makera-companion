@@ -2,7 +2,7 @@
 anything is sent, and refuse moves that can hit something. HA-free.
 
 Coordinates: X/Y in machine coordinates (MPos), Z as work Z (copper = Z0 after the Z probe).
-Everything outside the board outline counts as tall (fences, screws, the tool sensor), so below
+By default everything outside the board outline counts as tall (fences, screws, the tool sensor), so below
 the machine's top the head may only move or descend over the board.
 
 What the firmware does on its own (MakeraZ1Firmware, ATCHandler.cpp):
@@ -11,6 +11,7 @@ What the firmware does on its own (MakeraZ1Firmware, ATCHandler.cpp):
 - M495 (Z probe + leveling, no P): ends over the last probe point, not at clearance.
 - G28: Z up to clearance first, then the clearance X/Y (the park position).
 """
+from functools import lru_cache
 import json
 import math
 import re
@@ -20,6 +21,9 @@ DEFAULTS = {
     "clearance_z": -1.0,        # the firmware's clearance Z (G28, tool change)
     "park": [-11.6, -14.6],     # the firmware's clearance X/Y (G28)
     "keepouts": [],             # [{"name", "x", "y", "r"}] in machine X/Y: named in refusals
+    "obstacles": [],
+    "off_board": "tall",
+    "obstacle_margin_mm": 2.0,
     "board": [100.0, 150.0],    # default board size at G54 0,0 when none is recorded
     "travel_min_work_z": 1.0,   # G0 X/Y moves below the top: at least this high over the board
     "rapid_min_work_z": 1.0,    # no G0 ends lower than this over the board
@@ -33,7 +37,7 @@ NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)"
 _WORD = re.compile(rf"([A-Z])\s*({NUM})")
 _COMMENT = re.compile(r"[;(].*")       # the firmware ignores everything from the first ';' or '('
 
-ARC_STEP_MM = 1.0
+ARC_STEP_MM = 0.1
 MAX_TRACE = 150_000          # moves kept for the picture; a longer program is checked in full
 
 
@@ -64,6 +68,18 @@ class Model:
         for k in d["keepouts"]:
             self.keepouts.append({"name": str(k["name"]), "x": float(k["x"]), "y": float(k["y"]),
                                   "r": float(k["r"])})
+        self.margin = float(d["obstacle_margin_mm"])
+        if d["off_board"] not in ("tall", "clear") or not math.isfinite(self.margin) or self.margin < 0:
+            raise ValueError("expected off_board tall or clear and a non-negative obstacle margin")
+        self.clear = d["off_board"] == "clear"
+        self.obstacles = []
+        for item in d["obstacles"]:
+            keys = ("x", "y", "r") if "r" in item else ("x0", "y0", "x1", "y1")
+            shape = {k: float(item[k]) for k in (*keys, "top_mz")}
+            if (not all(math.isfinite(v) for v in shape.values()) or shape.get("r", 1) <= 0
+                    or ("r" not in shape and (shape["x0"] > shape["x1"] or shape["y0"] > shape["y1"]))):
+                raise ValueError("invalid obstacle dimensions")
+            self.obstacles.append(dict(shape, name=str(item["name"])))
         self.board_size = (float(d["board"][0]), float(d["board"][1]))
         self.travel_min = float(d["travel_min_work_z"])
         self.rapid_min = float(d["rapid_min_work_z"])
@@ -123,10 +139,114 @@ def _fmt(x, y):
     return f"MPos({x:.1f},{y:.1f})"
 
 
+def tool_sizes(text):
+    """Tool number to tip radius and radial growth per mm of depth."""
+    sizes = {}
+    for line in text.splitlines():
+        match = re.match(r"\s*\(T(\d+)(?:\s*:|\s+)(.*)", line, re.I)
+        if match:
+            number, desc = match.groups()
+        elif line.startswith(";@MKR|TOOL|"):
+            fields = dict(p.split("=", 1) for p in line.strip().split("|") if "=" in p)
+            number, desc = fields.get("number", ""), fields.get("name", "")
+            if not number.isdigit():
+                continue
+        else:
+            continue
+        diameter = re.search(rf"\bD\s*=\s*({NUM})", desc, re.I) or re.search(rf"({NUM})\s*mm\b", desc, re.I)
+        angle = re.search(rf"({NUM})\s*(?:deg|°)", desc, re.I)
+        if not diameter or not 0 < float(diameter[1]) <= 400:
+            continue
+        slope = 0.0
+        if re.search(r"\bV[- ]?bit", desc, re.I):
+            if not angle or not 0 < float(angle[1]) < 180:
+                continue
+            slope = math.tan(math.radians(float(angle[1]) / 2))
+        sizes.setdefault(int(number), (float(diameter[1]) / 2, slope))
+    return sizes
+
+
+# Machine coordinates in tenths of a millimetre. One integer per row, one bit per cell.
+SCALE = 10
+OFFSET = 10000
+
+
+@lru_cache(maxsize=256)
+def _disc(radius):
+    """Row extents, allowing half a sample step and half a cell diagonal for rounding."""
+    r = radius * SCALE + 1.25
+    return [(dy, int(math.sqrt(r * r - dy * dy))) for dy in range(-int(r), int(r) + 1)]
+
+
+class Cuts:
+    def __init__(self, saved=()):
+        self.rows = {}
+        for y, shift, bits in saved:
+            value = int(bits, 16)
+            if not 0 <= shift < 2 * OFFSET or value <= 0 or value.bit_length() + shift > 2 * OFFSET:
+                raise ValueError("invalid cut record")
+            self.rows[y] = value << shift
+
+    def snapshot(self):
+        rows = []
+        for y, bits in self.rows.items():
+            shift = (bits & -bits).bit_length() - 1
+            rows.append([y, shift, format(bits >> shift, "x")])
+        return rows
+
+    def merged(self, other):
+        result = Cuts()
+        result.rows = self.rows.copy()
+        for y, bits in other.rows.items():
+            result.rows[y] = result.rows.get(y, 0) | bits
+        return result
+
+    def spans(self):
+        for y, bits in self.rows.items():
+            while bits:
+                start = (bits & -bits).bit_length() - 1
+                end = ((bits + (1 << start)) & ~bits).bit_length() - 1
+                yield (start - OFFSET) / SCALE, y / SCALE, (end - OFFSET) / SCALE
+                bits &= bits + (1 << start)
+
+    def stamp(self, x, y, radius, previous, end_x=None):
+        """Include cells within half a sample step of the swept disc, allowing for rounding."""
+        cx, cy = round(x * SCALE) + OFFSET, round(y * SCALE)
+        ex = cx if end_x is None else round(end_x * SCALE) + OFFSET
+        left, width = min(cx, ex), abs(cx - ex) + 1
+        for dy, dx in _disc(radius):
+            mask = ((1 << (2 * dx + width)) - 1) << (left - dx)
+            row = cy + dy
+            if previous and previous.rows.get(row, 0) & mask:
+                return True
+            self.rows[row] = self.rows.get(row, 0) | mask
+        return False
+
+
+def _crosses(shape, start, end):
+    """Intersect a line segment with a circle or an axis-aligned rectangle."""
+    x, y = start
+    dx, dy = end[0] - x, end[1] - y
+    if "r" in shape:
+        x, y = x - shape["x"], y - shape["y"]
+        t = max(0, min(1, -(x * dx + y * dy) / (dx * dx + dy * dy or 1)))
+        return math.hypot(x + t * dx, y + t * dy) <= shape["r"]
+    lo, hi = 0, 1
+    for origin, delta, low, high in ((x, dx, shape["x0"], shape["x1"]),
+                                     (y, dy, shape["y0"], shape["y1"])):
+        if delta == 0:
+            if not low <= origin <= high:
+                return False
+        else:
+            a, b = (low - origin) / delta, (high - origin) / delta
+            lo, hi = max(lo, min(a, b)), min(hi, max(a, b))
+    return lo <= hi
+
+
 class Sim:
     """Walk G-code from a real status. status: mpos [x, y, z], wpos_x/y/z, tool."""
 
-    def __init__(self, model, board, status, level_area=None, level_height=5.0):
+    def __init__(self, model, board, status, level_area=None, level_height=5.0, previous=None, overlap=False):
         mpos = status.get("mpos")
         w = [status.get(k) for k in ("wpos_x", "wpos_y", "wpos_z")]
         if not mpos or None in mpos or None in w:
@@ -149,6 +269,8 @@ class Sim:
         self.trace = None            # a list to record moves into (the motion check picture)
         self.attempt = None          # the move being checked: (line_no, kind, from Pos, to Pos, arc)
         self.moves = 0
+        self.previous, self.overlap = previous or Cuts(), overlap
+        self.cuts, self.tools, self.unknown, self.hit = Cuts(), {}, set(), None
 
     def _err(self, reason, line_no, line):
         e = MotionError(reason, line_no, line)
@@ -166,11 +288,89 @@ class Sim:
         k = self.m.keepout_at(*pt)
         return f"{what} at {_fmt(*pt)} is outside the board" + (f" (in keep-out '{k}')" if k else "")
 
+    def _obstacles(self, a, b, arc, err):
+        points = arc or [a.point(), b.point()]
+        for obstacle in self.m.obstacles + self.m.keepouts:
+            limit = obstacle.get("top_mz")
+            label = "keep-out" if limit is None else "obstacle"
+            if limit is not None:
+                limit += self.m.margin
+            # A leveling area leaves the start uncertain. Check its whole swept box.
+            if a.region[:2] != a.region[2:]:
+                xs, ys = zip(*(a.corners() + points))
+                box = dict(x0=min(xs), x1=max(xs), y0=min(ys), y1=max(ys))
+                if "r" in obstacle:
+                    x, y = obstacle["x"], obstacle["y"]
+                    near = (max(min(xs), min(x, max(xs))), max(min(ys), min(y, max(ys))))
+                    crosses = _crosses(obstacle, near, near)
+                else:
+                    crosses = all(box[k+"0"] <= obstacle[k+"1"] and box[k+"1"] >= obstacle[k+"0"]
+                                  for k in "xy")
+                if crosses:
+                    raise err(f"uncertain leveling position near {label} '{obstacle['name']}'")
+                continue
+            for i, (start, end) in enumerate(zip(points, points[1:])):
+                if limit is not None and self.zoff is not None and None not in (a.z, b.z):
+                    dz = (b.z - a.z) / (len(points) - 1)
+                    z = self.zoff + a.z + i * dz
+                    if min(z, z + dz) > limit:
+                        continue
+                    if max(z, z + dz) > limit:
+                        t = (limit - z) / dz
+                        cross = tuple(u + (v - u) * t for u, v in zip(start, end))
+                        if dz > 0:
+                            end = cross
+                        else:
+                            start = cross
+                if _crosses(obstacle, start, end):
+                    raise err(f"insufficient clearance over {label} '{obstacle['name']}'")
+
+    def _cut(self, a, b, arc, err):
+        if min(a.z or 0, b.z or 0) >= 0:
+            return
+        size = self.tools.get(self.tool)
+        if size is None:
+            self.unknown.add(f"T{self.tool}" if self.tool is not None else "active tool")
+        tip, slope = size or (0, 0)
+        points = arc or [a.point(), b.point()]
+        za, zb = a.z or 0, b.z or 0
+        previous = None if self.overlap else self.previous
+        dz = (zb - za) / (len(points) - 1)
+        for i, ((x, y), (u, v)) in enumerate(zip(points, points[1:])):
+            z = za + i * dz
+            if min(z, z + dz) >= 0:
+                continue
+            lo = -z / dz if z > 0 else 0
+            hi = -z / dz if z + dz > 0 else 1
+            # On horizontal passes a whole row can be marked in one operation.
+            # Fall back to walking it in order to locate the first refusal.
+            if y == v and dz == 0:
+                radius = tip - slope * z
+                if (max(abs(x), abs(u), abs(y)) + radius <= 999
+                        and self.board.contains(min(x, u) - radius, y - radius)
+                        and self.board.contains(max(x, u) + radius, y + radius)
+                        and not self.cuts.stamp(x, y, radius, previous, u)):
+                    continue
+            n = max(1, math.ceil(math.hypot(u - x, v - y) * (hi - lo) * SCALE))
+            for j in range(n + 1):
+                t = lo + (hi - lo) * j / n
+                px, py = x + t * (u - x), y + t * (v - y)
+                radius = tip + slope * max(0, -z - t * dz)
+                if not (self.board.contains(px - radius, py - radius)
+                        and self.board.contains(px + radius, py + radius)):
+                    self.hit = (px, py)
+                    raise err(f"tool edge outside the board at {_fmt(px, py)} (radius {radius:.3f} mm)")
+                if max(abs(px), abs(py)) + radius > 999:
+                    raise err("cut outside the machine grid")
+                if self.cuts.stamp(px, py, radius, previous):
+                    self.hit = (px, py)
+                    raise err(f"cut overlaps an earlier cut at {_fmt(px, py)}")
+
     def move(self, kind, x=None, y=None, z=None, machine=False, arc=None, line_no=None, line=None):
         """kind 0 = rapid, 1 = feed. x/y/z: work coordinates, or machine with machine=True."""
         a = self.pos
         err = lambda r: self._err(r, line_no, line)   # noqa: E731
-        if x is not None or y is not None:
+        if x is not None or y is not None or arc:
             ax, ay = a.point()
             mx = (x if machine else x + self.wco[0]) if x is not None else ax
             my = (y if machine else y + self.wco[1]) if y is not None else ay
@@ -193,25 +393,29 @@ class Sim:
         self.attempt = (line_no, kind, a, b, arc)
         if bz is not None and not top and bz < -self.m.max_depth:
             raise err(f"work Z {bz:.3f} is below the deepest allowed cut (-{self.m.max_depth:g} mm)")
+        down = (not b.top) and (a.top or a.z is None or (b.z is not None and b.z < a.z))
         if xy_change and not (a.top and b.top):
             pts = a.corners() + b.corners()
             if arc:
                 pts += arc
             bad = self._inside(pts)
-            if bad:
+            if bad and (not self.m.clear or self.zoff is None or down):
                 raise err(self._outside_reason("a move below the machine's top", bad))
             if kind == 0:
                 for p in (a, b):
                     if not p.top and (p.z is None or p.z < self.m.travel_min):
                         h = "unknown" if p.z is None else f"{p.z:.3f}"
                         raise err(f"a rapid X/Y move at work Z {h} (below Z{self.m.travel_min:g} over the board)")
-        down = (not b.top) and (a.top or a.z is None or (b.z is not None and b.z < a.z))
         if down:
             bad = self._inside(b.corners())
             if bad:
                 raise err(self._outside_reason("a descent", bad))
             if kind == 0 and b.z is not None and b.z < self.m.rapid_min:
                 raise err(f"a rapid down to work Z {b.z:.3f} (rapids stop at Z{self.m.rapid_min:g} over the board)")
+        if (xy_change or down) and not (a.top and b.top) and (self.m.obstacles or self.m.keepouts):
+            self._obstacles(a, b, arc, err)
+        if kind == 1 and line_no is not None:
+            self._cut(a, b, arc, err)
         if not b.top and b.z is not None:
             self.min_z = b.z if self.min_z is None else min(self.min_z, b.z)
         if self.trace is not None and len(self.trace) < MAX_TRACE:
@@ -241,6 +445,7 @@ class Sim:
 
     # ------------------------------------------------------------------ a program
     def run(self, gcode):
+        self.tools = tool_sizes(gcode)
         prev = None
         for no, raw in enumerate(gcode.splitlines(), 1):
             line = _COMMENT.sub("", raw).upper()
@@ -272,7 +477,7 @@ class Sim:
             if 6 in ms:
                 self.tool_change(self.last_t, no)
             axes = {k: vals[k] for k in "XYZ" if k in vals}
-            if not axes or 4 in gs:
+            if 4 in gs or (not axes and not (self.motion in (2, 3) and ("I" in vals or "J" in vals))):
                 continue
             if self.motion is None:
                 raise err("a move before any G0/G1")
@@ -282,7 +487,7 @@ class Sim:
             self.move(0 if self.motion == 0 else 1, axes.get("X"), axes.get("Y"), axes.get("Z"),
                       machine, arc, no, raw)
             prev = no
-        return {"min_z": self.min_z, "last_line": prev}
+        return {"min_z": self.min_z, "last_line": prev, "unknown_width": sorted(self.unknown)}
 
     def _arc(self, axes, vals, machine, err):
         if machine:
@@ -305,6 +510,7 @@ class Sim:
         for i in range(n + 1):
             t = a0 - span * i / n if cw else a0 + span * i / n
             pts.append((cx + r * math.cos(t) + self.wco[0], cy + r * math.sin(t) + self.wco[1]))
+        pts[-1] = (ex + self.wco[0], ey + self.wco[1])
         return pts
 
 

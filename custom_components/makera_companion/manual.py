@@ -106,9 +106,9 @@ class Manual:
         _LOGGER.info("jog %s%s%s mm (%s)", axis, "-" if sign < 0 else "+", self.step, self.speed)
 
     # ---------------------------------------------------------------- motion guard moves
-    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0):
+    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False):
         self._check("board")
-        return await self.guard.set_board(name, width, height, x, y)
+        return await self.guard.set_board(name, width, height, x, y, clear)
 
     async def safe_move_to(self, x, y, z_above_work=5.0):
         self._check("move")
@@ -222,7 +222,7 @@ class Manual:
         _LOGGER.info("work origin: %s", line)
 
     async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0, force=False,
-                        force_motion=False):
+                        force_motion=False, overlap=False):
         """'buffer M495 ...' (Z probe + leveling over the file's cutting area), then 'play'
         100 ms later, as Makera Studio does. The area is known from this module's upload.
         Without leveling, refused (unless force) when the file's first tool change is to the tool
@@ -261,7 +261,7 @@ class Manual:
             if model and not force_motion:
                 try:
                     plan = await self.hub.hass.async_add_executor_job(
-                        self.guard.check_program, model, st, text, box if line else None, clearance)
+                        self.guard.check_program, model, st, text, box if line else None, clearance, overlap)
                 except MotionError as err:
                     checked["err"] = err
                     return                     # refused outside the session (the picture takes a moment)
@@ -272,6 +272,8 @@ class Manual:
                 await s.console(line)
                 await asyncio.sleep(0.1)
             await s.play(name)
+            if "sim" in checked:
+                self.guard.record(checked["sim"])
         await self.controls._do(seq)
         how = "leveled" if line else "not leveled"
         if "err" in checked:
@@ -286,7 +288,7 @@ class Manual:
         _LOGGER.info("started %s/%s%s", GCODES_DIR, name, f" with {line.strip()}" if line else "")
         return {"name": name, "leveling": line.strip() if line else None}
 
-    async def check_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0):
+    async def check_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0, overlap=False):
         """The motion guard's check of a file from the machine's real position, without starting
         it: reads the status only. Returns the verdict; the picture is the motion_check image."""
         if not safe_name(name):
@@ -315,15 +317,17 @@ class Manual:
         how = "leveled" if level else "not leveled"
         try:
             plan = await self.hub.hass.async_add_executor_job(
-                self.guard.check_program, model, st, text, box, clearance)
+                self.guard.check_program, model, st, text, box, clearance, overlap)
         except MotionError as err:
             sim = err.sim
             if sim is None:
                 raise HomeAssistantError(f"Makera: {err}") from err
             path = await self.guard.picture(sim, model, err, f"check {name}", how)
-            return {"name": name, "passed": False, "reason": str(err), "line": err.line_no, "picture": path}
+            return {"name": name, "passed": False, "reason": str(err), "line": err.line_no,
+                    "unknown_width": sorted(sim.unknown), "picture": path}
         path = await self.guard.picture(plan["sim"], model, None, f"check {name}", how)
-        return {"name": name, "passed": True, "min_z": plan["min_z"], "moves": plan["sim"].moves, "picture": path}
+        return {"name": name, "passed": True, "min_z": plan["min_z"], "moves": plan["sim"].moves,
+                "unknown_width": plan["unknown_width"], "picture": path}
 
     async def _cached_text(self, name):
         if not self.hub.monitor:

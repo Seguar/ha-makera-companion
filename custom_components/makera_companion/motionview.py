@@ -18,6 +18,7 @@ CUT = (21, 82, 170)                 # a feed into the board (Z < 0)
 REFUSED = (211, 47, 47)
 PASSED = (46, 125, 50)
 BOARD_FILL, BOARD_EDGE = (234, 242, 235), (110, 150, 118)
+OLD_CUT = (174, 181, 182)
 KEEP_FILL = (253, 228, 228)
 BED_X = (-206.0, 0.0)
 BED_Y = (-206.0, 0.0)
@@ -99,6 +100,13 @@ def _plan(d, area, sim, model, moves, bad, error, font, small):
     left, top, right, bottom = area
     b = sim.board
     xs, ys = [b.x0, b.x1], [b.y0, b.y1]
+    for k in model.obstacles:
+        if "r" in k:
+            xs.extend([k["x"] - k["r"], k["x"] + k["r"]])
+            ys.extend([k["y"] - k["r"], k["y"] + k["r"]])
+        else:
+            xs.extend([k["x0"], k["x1"]])
+            ys.extend([k["y0"], k["y1"]])
     for x, y in sim.start.corners():
         xs.append(x)
         ys.append(y)
@@ -124,6 +132,20 @@ def _plan(d, area, sim, model, moves, bad, error, font, small):
     d.rectangle([bx0, by0, bx1, by1], outline=RULE, width=1)
     # board
     d.rectangle([p(b.x0, b.y1), p(b.x1, b.y0)], fill=BOARD_FILL, outline=BOARD_EDGE, width=2)
+    for left_x, y, right_x in sim.previous.spans():
+        if y0 <= y <= y1 and left_x <= x1 and right_x >= x0:
+            d.line([p(max(x0, left_x), y), p(min(x1, right_x), y)], fill=OLD_CUT, width=max(1, round(s / 10)))
+    for k in model.obstacles:
+        if "r" in k:
+            cx, cy = p(k["x"], k["y"])
+            r = k["r"] * s
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=KEEP_FILL, outline=MUTED)
+            cy -= r
+        else:
+            corners = [p(k["x0"], k["y1"]), p(k["x1"], k["y0"])]
+            d.rectangle(corners, fill=KEEP_FILL, outline=MUTED)
+            cx, cy = p((k["x0"] + k["x1"]) / 2, k["y1"])
+        d.text((cx, cy - 3), f"{k['name']} MZ {k['top_mz']:g}", anchor="mb", font=small, fill=INK)
     bx, by = p(b.x0, b.y1)
     d.text((bx + 6, by + 4), _fit(d, f"board: {b.name or '?'}", small, max(40, (b.x1 - b.x0) * s - 10)),
            font=small, fill=BOARD_EDGE)
@@ -157,7 +179,7 @@ def _plan(d, area, sim, model, moves, bad, error, font, small):
         pts = [p(x, y) for x, y in _path(bad)]
         d.line(pts, fill=(255, 255, 255), width=8)
         d.line(pts, fill=REFUSED, width=4)
-        hit = _hit_point(sim, bad)
+        hit = sim.hit or _hit_point(sim, bad)
         cx, cy = p(*hit)
         d.line([(cx - 9, cy - 9), (cx + 9, cy + 9)], fill=REFUSED, width=4)
         d.line([(cx - 9, cy + 9), (cx + 9, cy - 9)], fill=REFUSED, width=4)
@@ -292,10 +314,14 @@ def _profile(d, area, sim, model, moves, bad, font, small):
     y = gy1 + 34
     facts = [f"board top: work Z0 (probed copper)",
              f"rapids over the board: not below Z{model.rapid_min:g}",
-             f"travel below the top: at Z{model.travel_min:g} or higher, over the board only",
+             f"rapid travel below the top: at Z{model.travel_min:g} or higher",
              f"deepest allowed cut: Z-{model.max_depth:g}",
              f"machine top: machine Z {model.safe_top:g} and above"]
     if sim.min_z is not None:
         facts.append(f"deepest cut simulated: Z{sim.min_z:.3f}")
+    if sim.previous.rows:
+        facts.append("Earlier cuts on this board are grey.")
+    if sim.unknown:
+        facts.append("Unknown width (using 0 mm) for " + ", ".join(sorted(sim.unknown)))
     for i, t in enumerate(facts):
         d.text((left + 16, y + i * 22), _fit(d, t, small, right - left - 30), font=small, fill=MUTED)

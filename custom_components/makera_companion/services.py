@@ -15,6 +15,7 @@ SCHEMAS = {
     "set_work_origin": vol.Schema({**BASE, vol.Optional("x", default=0.0): vol.Coerce(float),
                                    vol.Optional("y", default=0.0): vol.Coerce(float)}),
     "start_job": vol.Schema({**BASE, vol.Required("name"): cv.string,
+                             vol.Optional("overlap", default=False): cv.boolean,
                              vol.Optional("leveling", default=True): cv.boolean,
                              vol.Optional("points_x"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
                              vol.Optional("points_y"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
@@ -22,12 +23,14 @@ SCHEMAS = {
                              vol.Optional("force", default=False): cv.boolean,
                              vol.Optional("force_motion", default=False): cv.boolean}),
     "check_job": vol.Schema({**BASE, vol.Required("name"): cv.string,
+                             vol.Optional("overlap", default=False): cv.boolean,
                              vol.Optional("leveling", default=True): cv.boolean,
                              vol.Optional("points_x"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
                              vol.Optional("points_y"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
                              vol.Optional("clearance", default=5.0): vol.All(vol.Coerce(float), vol.Range(min=1, max=20))}),
     "confirm_tool_change": vol.Schema(BASE),
     "set_board": vol.Schema({**BASE, vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=64)),
+                             vol.Optional("clear", default=False): cv.boolean,
                              vol.Optional("width"): vol.All(vol.Coerce(float), vol.Range(min=1, max=400)),
                              vol.Optional("height"): vol.All(vol.Coerce(float), vol.Range(min=1, max=400)),
                              vol.Optional("x", default=0.0): vol.Coerce(float),
@@ -67,13 +70,13 @@ async def _start(call):
     d = call.data
     return await _manual(call.hass, call).start_job(d["name"], d["leveling"], d.get("points_x"),
                                                     d.get("points_y"), d["clearance"], d["force"],
-                                                    d["force_motion"])
+                                                    d["force_motion"], d["overlap"])
 
 
 async def _check(call):
     d = call.data
     return await _manual(call.hass, call).check_job(d["name"], d["leveling"], d.get("points_x"),
-                                                    d.get("points_y"), d["clearance"])
+                                                    d.get("points_y"), d["clearance"], d["overlap"])
 
 
 async def _confirm(call):
@@ -82,7 +85,8 @@ async def _confirm(call):
 
 async def _board(call):
     d = call.data
-    return await _manual(call.hass, call).set_board(d["name"], d.get("width"), d.get("height"), d["x"], d["y"])
+    return await _manual(call.hass, call).set_board(d["name"], d.get("width"), d.get("height"), d["x"], d["y"],
+                                                    d["clear"])
 
 
 async def _move(call):

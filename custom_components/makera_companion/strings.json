@@ -105,6 +105,10 @@
           "name": "File",
           "description": "Name in /sd/gcodes, uploaded with upload_file when leveling."
         },
+        "overlap": {
+          "name": "Allow overlapping cuts",
+          "description": "Allow cuts into previously cut areas of this board. All other motion checks still apply."
+        },
         "leveling": {
           "name": "Z probe + leveling",
           "description": "Probe the cutting area first."
@@ -142,6 +146,10 @@
         "name": {
           "name": "File",
           "description": "Name in /sd/gcodes, uploaded through Makera Companion."
+        },
+        "overlap": {
+          "name": "Allow overlapping cuts",
+          "description": "Allow cuts into previously cut areas of this board. All other motion checks still apply."
         },
         "leveling": {
           "name": "Z probe + leveling",
@@ -182,6 +190,10 @@
         "name": {
           "name": "Name",
           "description": "A name for this board."
+        },
+        "clear": {
+          "name": "Clear previous cuts",
+          "description": "Forget cuts on this board. Changing the board name also clears them."
         },
         "width": {
           "name": "Width",
