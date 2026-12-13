@@ -40,7 +40,8 @@ async def svc(hass, service, **data):
 def model_file(tmp_path):
     path = tmp_path / "machine.json"
     path.write_text(json.dumps(MODEL))
-    with patch.object(G.Guard, "_path", lambda self: str(path)):
+    with patch.object(G.Guard, "_path", lambda self: str(path)), \
+            patch.object(G, "PICTURE_DIR", str(tmp_path / "motion")):
         yield path
 
 
@@ -114,6 +115,44 @@ async def test_start_job_checks_the_program(hass, machine, tmp_path, model_file)
         assert machine.lines == [] and not hub.tracker.job_active
         res = await call(hass, "start_job", name="lg.cnc")                  # leveling: starts over the board
         assert machine.lines[-1] == "play /sd/gcodes/lg.cnc" and res["leveling"]
+
+
+async def test_motion_check_picture(hass, machine, tmp_path, model_file):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        assert hass.states.get("image.makera_z1p_motion_check").state == "unavailable"
+        await call(hass, "upload_file", content=PROGRAM, name="lg.cnc")
+        machine.lines.clear()
+        with pytest.raises(HomeAssistantError, match="line 3"):
+            await call(hass, "start_job", name="lg.cnc", leveling=False)
+        await hass.async_block_till_done()
+        ev = hass.states.get("event.makera_z1p_job").attributes
+        assert ev["event_type"] == "motion_refused" and ev["picture"].endswith(".png")
+        with open(ev["picture"], "rb") as f:
+            assert f.read(8) == b"\x89PNG\r\n\x1a\n"
+        img = hass.states.get("image.makera_z1p_motion_check")
+        assert img.state != "unavailable" and img.attributes["passed"] is False
+        assert img.attributes["action"] == "start lg.cnc" and "line 3" in img.attributes["reason"]
+
+        # the dry run: reads the status only, nothing is sent
+        res = await call(hass, "check_job", name="lg.cnc", leveling=False)
+        assert res["passed"] is False and res["line"] == 3 and machine.lines == []
+        res = await call(hass, "check_job", name="lg.cnc")
+        assert res["passed"] is True and res["min_z"] == -0.03 and res["picture"].endswith(".png")
+        assert machine.lines == [] and not hub.tracker.job_active
+        await hass.async_block_till_done()
+        img = hass.states.get("image.makera_z1p_motion_check")
+        assert img.attributes["passed"] is True and img.attributes["action"] == "check lg.cnc"
+        with pytest.raises(HomeAssistantError, match="upload the file"):
+            await call(hass, "check_job", name="other.cnc")
+
+        # a passed start draws its picture after 'play'
+        await call(hass, "start_job", name="lg.cnc")
+        await hass.async_block_till_done()
+        assert hass.states.get("image.makera_z1p_motion_check").attributes["action"] == "start lg.cnc"
+        assert hass.states.get("image.makera_z1p_motion_check").attributes["passed"] is True
 
 
 async def test_start_job_force_motion_and_unknown_file(hass, machine, tmp_path, model_file):

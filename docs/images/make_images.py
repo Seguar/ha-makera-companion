@@ -7,6 +7,9 @@ Needs Pillow. Writes, next to this script:
   monitor.png      the monitor part way through demo.cnc
   monitor.gif      the monitor following demo.cnc from start to end
   height_map.png   a probed grid of a slightly tilted board, with a step added at four points
+  motion_check_refused.png, motion_check_passed.png
+                   the motion guard's picture of demo.cnc started from the park position
+                   without leveling (refused over the tool sensor), and with leveling (passed)
   job_view.jpg     camera frame + monitor + height map, as camera.*_job_view and the camera
                    timelapse show it (only when a camera frame is given)
 The grid is a real one from a Z1 Pro (70 x 35 mm, 9 x 5 points); the step (+0.09 mm on four
@@ -127,6 +130,29 @@ def monitor_png(tp, line, size=M.SIZE):
                     wco=WCO)
 
 
+def motion_checks(text):
+    """The motion guard on demo.cnc: firmware-default park and tool sensor, the work origin 5 mm
+    in from Studio's anchor. demo.cnc rapids down to Z0.5, so this model allows that."""
+    G, V = load("motion"), load("motionview")
+    model = G.Model({"keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}],
+                     "rapid_min_work_z": 0.5})
+    wco, zoff = (-187.4, -189.3), -40.0
+    board = G.Board.at_origin(wco, (70.0, 35.0), name="demo 70 x 35")
+    park = {"mpos": [-11.6, -14.6, -1.0], "wpos_x": -11.6 - wco[0], "wpos_y": -14.6 - wco[1],
+            "wpos_z": -1.0 - zoff, "tool": 1}
+    for name, area, how in (("motion_check_refused", None, "not leveled, from the park position"),
+                            ("motion_check_passed", (6.0, 6.0, 64.0, 29.0), "leveled")):
+        sim = G.Sim(model, board, park, area)
+        sim.trace = []
+        err = None
+        try:
+            sim.run(text)
+        except G.MotionError as e:
+            err = e
+        with open(os.path.join(HERE, name + ".png"), "wb") as fh:
+            fh.write(V.render(sim, model, err, title="start demo.cnc", subtitle=how))
+
+
 def main():
     global TOOL2_LINE
     text = demo_gcode()
@@ -151,6 +177,7 @@ def main():
     grid = {"x": GRID["x"], "y": GRID["y"], "z": [row[:] for row in GRID["z"]]}
     for ix in (5, 6, 7, 8):
         grid["z"][-1][ix] = round(grid["z"][-1][ix] + 0.09, 4)
+    motion_checks(text)
     map_png = H.render_png(grid, "Height map (example)")
     with open(os.path.join(HERE, "height_map.png"), "wb") as fh:
         fh.write(map_png)

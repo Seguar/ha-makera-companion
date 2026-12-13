@@ -90,14 +90,19 @@ class Manual:
             raise HomeAssistantError("Makera: choose a jog step and speed")
         model = await self.guard.model()
 
+        refused = {}
+
         async def seq(s):
             if model:                      # motion guard: check the jog from the real position
                 try:
                     self.guard.check_jog(model, await s.status() or {}, axis, sign, float(self.step))
                 except MotionError as err:
-                    self.guard.refuse(f"jog {axis}{'-' if sign < 0 else '+'}{self.step}", err)
+                    refused["err"] = err
+                    return
             await s.jog(axis, sign, self.step, self.speed)
         await self._send(seq, MANUAL_WINDOW_S)
+        if refused:
+            await self.guard.refuse(f"jog {axis}{'-' if sign < 0 else '+'}{self.step}", refused["err"], model)
         _LOGGER.info("jog %s%s%s mm (%s)", axis, "-" if sign < 0 else "+", self.step, self.speed)
 
     # ---------------------------------------------------------------- motion guard moves
@@ -235,18 +240,15 @@ class Manual:
                 line = m495_line(box, points_x, points_y, clearance)
             except PlanError as err:
                 raise HomeAssistantError(f"Makera: {err}") from err
-        changes, text = [], None
-        if self.hub.monitor:
-            data = await self.hub.hass.async_add_executor_job(self.hub.monitor._read_cached, name)
-            text = data.decode("utf-8", "replace") if data else None
-            changes = tool_changes(text) if text else []
+        text = await self._cached_text(name)
+        changes = tool_changes(text) if text else []
         model = await self.guard.model()
         if model and text is None and not force_motion:
             raise HomeAssistantError("Makera: the motion guard needs the file's G-code: upload it through "
                                      "Makera Companion first (or start with force_motion: true)")
         box = self.plans.get(name)
         first = changes[0][1] if changes else None
-        before = {}
+        before, checked = {}, {}
 
         async def seq(s):
             st = await s.status() or {}
@@ -261,7 +263,9 @@ class Manual:
                     plan = await self.hub.hass.async_add_executor_job(
                         self.guard.check_program, model, st, text, box if line else None, clearance)
                 except MotionError as err:
-                    self.guard.refuse(f"start {name}", err)
+                    checked["err"] = err
+                    return                     # refused outside the session (the picture takes a moment)
+                checked["sim"] = plan["sim"]
                 _LOGGER.info("motion guard: %s passed (deepest work Z %s)", name, plan["min_z"])
             self.hub.tracker.manual(0.0)       # a started file is a job
             if line:
@@ -269,6 +273,11 @@ class Manual:
                 await asyncio.sleep(0.1)
             await s.play(name)
         await self.controls._do(seq)
+        how = "leveled" if line else "not leveled"
+        if "err" in checked:
+            await self.guard.refuse(f"start {name}", checked["err"], model, how)
+        if "sim" in checked:                   # the passed check's picture, after the start
+            self.hub.hass.async_create_task(self.guard.picture(checked["sim"], model, None, f"start {name}", how))
         if self.hub.jobinfo:
             self.hub.jobinfo.set_file(f"{GCODES_DIR}/{name}")     # tool names before the first prompt
             grid = re.search(r"I(\d+)J(\d+)", line) if line else None
@@ -276,6 +285,51 @@ class Manual:
                                        before.get("tool"))
         _LOGGER.info("started %s/%s%s", GCODES_DIR, name, f" with {line.strip()}" if line else "")
         return {"name": name, "leveling": line.strip() if line else None}
+
+    async def check_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0):
+        """The motion guard's check of a file from the machine's real position, without starting
+        it: reads the status only. Returns the verdict; the picture is the motion_check image."""
+        if not safe_name(name):
+            raise HomeAssistantError(f"Makera: bad file name {name!r}")
+        model = await self.guard.model()
+        if model is None:
+            raise HomeAssistantError("Makera: the motion guard is off (no machine.json)")
+        text = await self._cached_text(name)
+        if text is None:
+            raise HomeAssistantError("Makera: upload the file through Makera Companion first, so its G-code is known")
+        box = None
+        if level:
+            box = self.plans.get(name)
+            if box is None:
+                raise HomeAssistantError("Makera: the file's cutting area is unknown: upload it through "
+                                         "Makera Companion first (or check without leveling)")
+            try:
+                m495_line(box, points_x, points_y, clearance)
+            except PlanError as err:
+                raise HomeAssistantError(f"Makera: {err}") from err
+        st = {}
+
+        async def seq(s):
+            st.update(await s.status() or {})
+        await self.controls._do(seq)
+        how = "leveled" if level else "not leveled"
+        try:
+            plan = await self.hub.hass.async_add_executor_job(
+                self.guard.check_program, model, st, text, box, clearance)
+        except MotionError as err:
+            sim = err.sim
+            if sim is None:
+                raise HomeAssistantError(f"Makera: {err}") from err
+            path = await self.guard.picture(sim, model, err, f"check {name}", how)
+            return {"name": name, "passed": False, "reason": str(err), "line": err.line_no, "picture": path}
+        path = await self.guard.picture(plan["sim"], model, None, f"check {name}", how)
+        return {"name": name, "passed": True, "min_z": plan["min_z"], "moves": plan["sim"].moves, "picture": path}
+
+    async def _cached_text(self, name):
+        if not self.hub.monitor:
+            return None
+        data = await self.hub.hass.async_add_executor_job(self.hub.monitor._read_cached, name)
+        return data.decode("utf-8", "replace") if data else None
 
     async def unlock(self):
         """'$X': clear the Alarm (halt) state. Nothing moves; the firmware then asks for homing.

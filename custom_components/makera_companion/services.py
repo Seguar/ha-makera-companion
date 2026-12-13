@@ -21,6 +21,11 @@ SCHEMAS = {
                              vol.Optional("clearance", default=5.0): vol.All(vol.Coerce(float), vol.Range(min=1, max=20)),
                              vol.Optional("force", default=False): cv.boolean,
                              vol.Optional("force_motion", default=False): cv.boolean}),
+    "check_job": vol.Schema({**BASE, vol.Required("name"): cv.string,
+                             vol.Optional("leveling", default=True): cv.boolean,
+                             vol.Optional("points_x"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
+                             vol.Optional("points_y"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
+                             vol.Optional("clearance", default=5.0): vol.All(vol.Coerce(float), vol.Range(min=1, max=20))}),
     "confirm_tool_change": vol.Schema(BASE),
     "set_board": vol.Schema({**BASE, vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=64)),
                              vol.Optional("width"): vol.All(vol.Coerce(float), vol.Range(min=1, max=400)),
@@ -65,6 +70,12 @@ async def _start(call):
                                                     d["force_motion"])
 
 
+async def _check(call):
+    d = call.data
+    return await _manual(call.hass, call).check_job(d["name"], d["leveling"], d.get("points_x"),
+                                                    d.get("points_y"), d["clearance"])
+
+
 async def _confirm(call):
     await _manual(call.hass, call).confirm_tool_change()
 
@@ -91,5 +102,5 @@ def async_register(hass: HomeAssistant):
     hass.services.async_register(DOMAIN, "start_job", _start, SCHEMAS["start_job"],
                                  supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "confirm_tool_change", _confirm, SCHEMAS["confirm_tool_change"])
-    for name, fn in (("set_board", _board), ("safe_move_to", _move), ("safe_lower", _lower)):
+    for name, fn in (("check_job", _check), ("set_board", _board), ("safe_move_to", _move), ("safe_lower", _lower)):
         hass.services.async_register(DOMAIN, name, fn, SCHEMAS[name], supports_response=SupportsResponse.OPTIONAL)

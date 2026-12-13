@@ -34,6 +34,7 @@ _WORD = re.compile(rf"([A-Z])\s*({NUM})")
 _COMMENT = re.compile(r"[;(].*")       # the firmware ignores everything from the first ';' or '('
 
 ARC_STEP_MM = 1.0
+MAX_TRACE = 150_000          # moves kept for the picture; a longer program is checked in full
 
 
 class MotionError(Exception):
@@ -43,6 +44,7 @@ class MotionError(Exception):
         where = f"line {line_no} '{line.strip()}': " if line_no else ""
         super().__init__(where + reason)
         self.reason, self.line_no, self.line = reason, line_no, line
+        self.sim = None              # the Sim that refused it (for the picture)
 
 
 class Model:
@@ -103,6 +105,7 @@ class Board:
 
 class Pos:
     """Where the head may be: an X/Y region (a point, or the leveling area), work Z, at the top."""
+    __slots__ = ("region", "z", "top")
 
     def __init__(self, region, z, top):
         self.region, self.z, self.top = region, z, top
@@ -142,6 +145,15 @@ class Sim:
             self.pos = Pos((mpos[0], mpos[1], mpos[0], mpos[1]), w[2], mpos[2] >= model.safe_top)
         self.abs, self.motion, self.last_t = True, None, None
         self.min_z = None
+        self.start = self.pos
+        self.trace = None            # a list to record moves into (the motion check picture)
+        self.attempt = None          # the move being checked: (line_no, kind, from Pos, to Pos, arc)
+        self.moves = 0
+
+    def _err(self, reason, line_no, line):
+        e = MotionError(reason, line_no, line)
+        e.sim = self
+        return e
 
     # ------------------------------------------------------------------ one move
     def _inside(self, pts):
@@ -157,7 +169,7 @@ class Sim:
     def move(self, kind, x=None, y=None, z=None, machine=False, arc=None, line_no=None, line=None):
         """kind 0 = rapid, 1 = feed. x/y/z: work coordinates, or machine with machine=True."""
         a = self.pos
-        err = lambda r: MotionError(r, line_no, line)   # noqa: E731
+        err = lambda r: self._err(r, line_no, line)   # noqa: E731
         if x is not None or y is not None:
             ax, ay = a.point()
             mx = (x if machine else x + self.wco[0]) if x is not None else ax
@@ -178,6 +190,7 @@ class Sim:
         else:
             bz, top = a.z, a.top
         b = Pos(region, bz, top)
+        self.attempt = (line_no, kind, a, b, arc)
         if bz is not None and not top and bz < -self.m.max_depth:
             raise err(f"work Z {bz:.3f} is below the deepest allowed cut (-{self.m.max_depth:g} mm)")
         if xy_change and not (a.top and b.top):
@@ -201,18 +214,30 @@ class Sim:
                 raise err(f"a rapid down to work Z {b.z:.3f} (rapids stop at Z{self.m.rapid_min:g} over the board)")
         if not b.top and b.z is not None:
             self.min_z = b.z if self.min_z is None else min(self.min_z, b.z)
+        if self.trace is not None and len(self.trace) < MAX_TRACE:
+            self.trace.append(self.attempt)
+        self.moves += 1
+        self.attempt = None
         self.pos = b
 
     # ------------------------------------------------------------------ firmware moves
-    def tool_change(self, tool):
+    def _jump(self, b, line_no):
+        """A firmware move that is not checked (it goes up first): recorded as a rapid."""
+        if self.trace is not None and len(self.trace) < MAX_TRACE:
+            self.trace.append((line_no, 0, self.pos, b, None))
+        self.moves += 1
+        self.pos = b
+
+    def tool_change(self, tool, line_no=None):
         if tool is None or tool == self.tool:
             return                                   # same tool: the firmware does nothing
-        self.pos = Pos(self.pos.region, None, True)  # measured at the sensor, back over the same X/Y at the top
+        self._jump(Pos(self.pos.region, None, True), line_no)  # measured at the sensor, back over the same X/Y at the top
         self.tool, self.zoff = tool, None
 
-    def g28(self):
+    def g28(self, line_no=None):
         x, y = self.m.park
-        self.pos = Pos((x, y, x, y), None, True)
+        self._jump(Pos(self.pos.region, None, True), line_no)
+        self._jump(Pos((x, y, x, y), None, True), line_no)
 
     # ------------------------------------------------------------------ a program
     def run(self, gcode):
@@ -225,7 +250,7 @@ class Sim:
             gs = [float(v) for k, v in words if k == "G"]
             ms = [float(v) for k, v in words if k == "M"]
             vals = {k: float(v) for k, v in words if k not in "GMN"}
-            err = lambda r: MotionError(r, no, raw)   # noqa: E731
+            err = lambda r: self._err(r, no, raw)   # noqa: E731
             machine = False
             for g in gs:
                 if g not in ALLOWED_G:
@@ -242,10 +267,10 @@ class Sim:
                 if m in REFUSED_M:
                     raise err(f"M{m:g} moves the machine on its own and is not modelled")
             if 28 in gs:
-                self.g28()
+                self.g28(no)
                 continue
             if 6 in ms:
-                self.tool_change(self.last_t)
+                self.tool_change(self.last_t, no)
             axes = {k: vals[k] for k in "XYZ" if k in vals}
             if not axes or 4 in gs:
                 continue

@@ -105,10 +105,28 @@ Notes:
   - `G28` goes to the clearance (park) position, which on a Z1 is right above the tool sensor.
 
   So a file started without leveling from the park position is refused at its first `G0 Z5`.
-  A refusal is a service error, a `motion_refused` job event (attributes `action`, `reason`) and
-  a persistent notification; `sensor.makera_z1p_motion_guard` shows on/off, the board and the
-  last refusal. `start_job` takes `force_motion: true` to skip the check (programs only). The
-  guard needs the file's G-code, so the file must have been uploaded through HA or played before.
+  A refusal is a service error, a `motion_refused` job event (attributes `action`, `reason`,
+  `picture`) and a persistent notification; `sensor.makera_z1p_motion_guard` shows on/off, the
+  board, the last refusal and the last check. `start_job` takes `force_motion: true` to skip the
+  check (programs only). The guard needs the file's G-code, so the file must have been uploaded
+  through HA or played before.
+
+  **Motion check picture:** `image.makera_z1p_motion_check` draws the guard's last check (a
+  start, a refusal or a `check_job` dry run). On the left, the simulated moves from above in
+  machine X/Y: the board outline, the keep-outs, the start (the real position, or the leveling
+  area), travel at the machine's top in light grey, rapids below the top in orange, feeds above
+  Z0 in light blue, cuts in dark blue. The refused move is thick red with a cross where it goes
+  wrong. On the right, work Z move by move against the board top (Z0), the lowest rapid height
+  and the deepest allowed cut. Each picture is also saved in `/media/makera_companion/motion`
+  (the last 30); the event's `picture` attribute is its path, for a notification.
+
+  ![Motion check: demo.cnc started from the park position without leveling, refused at its first G0 Z5 over the tool sensor](docs/images/motion_check_refused.png)
+  ![Motion check: demo.cnc with leveling, passed](docs/images/motion_check_passed.png)
+
+  - `check_job` (`name`, `leveling`, `points_x`, `points_y`, `clearance` as in `start_job`)
+    runs the same check from the machine's real position without starting anything: it reads
+    the status only. The answer is `passed`, the refused `line` and `reason`, or the deepest
+    work Z, and the picture's path.
 
   `machine.json` (all keys optional; machine X/Y in MPos, heights as work Z over the copper):
 
@@ -185,7 +203,7 @@ Notes:
 | `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine is online and not in Alarm) |
 | `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
-| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`, `_motion_guard` (with manual control); `image.makera_z1p_height_map`, `image.makera_z1p_monitor` | controls |
+| `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`, `_motion_guard` (with manual control); `image.makera_z1p_height_map`, `image.makera_z1p_monitor`, `image.makera_z1p_motion_check` (with manual control) | controls |
 | `button.makera_z1p_jog_x_plus` … `_jog_z_minus`, `_home`, `_park`, `_spindle_on`, `_spindle_off`, `_sd_refresh`, `_sd_start`, `_unlock` (only in Alarm; attribute `halt_reason`); `select.makera_z1p_jog_step` / `_jog_speed` / `_sd_file`; `number.makera_z1p_spindle_speed` | manual control |
 | `sensor.makera_z1p_progress`, `_eta`, `_tool`, `_target_tool`, `_spindle_rpm`, `_feed`, `_halt_reason`, … | Tier 2 |
 
@@ -209,6 +227,7 @@ the entities like any other state:
 | start it with Z probe and auto-leveling over that area | `makera_companion.start_job` (`name`, `leveling`) |
 | know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`), `_tool_current`, `_tool_plan` |
 | judge the probing | `sensor.makera_z1p_height_map_range` (attributes `grid`, `noise_mm`, `step_mm`, `noisy`) |
+| check a file's moves before starting it | `makera_companion.check_job` (`name`, `leveling`); the picture is `image.makera_z1p_motion_check` |
 | move over the work without hitting anything | `makera_companion.safe_move_to`, then `safe_lower` for a touch-off |
 | say the tool is in | `makera_companion.confirm_tool_change` |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |

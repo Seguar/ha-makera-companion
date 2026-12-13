@@ -135,6 +135,36 @@
         }
       }
     },
+    "check_job": {
+      "name": "Check a job (motion guard)",
+      "description": "Simulates a file from the machine's real position, as start_job would, without starting it: reads the status only, nothing moves. Returns passed or the refused line; the picture is the Motion check image. Needs Manual control and the motion guard (machine.json).",
+      "fields": {
+        "name": {
+          "name": "File",
+          "description": "Name in /sd/gcodes, uploaded through Makera Companion."
+        },
+        "leveling": {
+          "name": "Z probe + leveling",
+          "description": "Check as a start with leveling (from the leveling area)."
+        },
+        "points_x": {
+          "name": "Points in X",
+          "description": "Default as Studio: 3, 5, 9 or 15, at most 30 mm apart."
+        },
+        "points_y": {
+          "name": "Points in Y",
+          "description": "Default as Studio."
+        },
+        "clearance": {
+          "name": "Clearance",
+          "description": "Probe clearance height (mm)."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "Only needed with more than one machine."
+        }
+      }
+    },
     "confirm_tool_change": {
       "name": "Confirm tool change",
       "description": "Tells the machine the new tool is in (M490.2), like its button. Only while it waits for a tool change, only on a manual tool changer.",

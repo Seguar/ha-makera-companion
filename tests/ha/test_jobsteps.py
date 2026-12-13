@@ -107,7 +107,7 @@ async def _idle(hass, machine, tmp_path):
 
 async def call(hass, service, **data):
     return await hass.services.async_call("makera_companion", service, data, blocking=True,
-                                          return_response=service in ("upload_file", "start_job"))
+                                          return_response=service in ("upload_file", "start_job", "check_job"))
 
 
 @pytest.mark.parametrize("size", [len(GCODE), 3 * CL.UPLOAD_BLOCK + 17])

@@ -137,3 +137,4 @@ JOB_INFO = [
 HEIGHT_MAP_IMAGE = ("image", "height_map", "Height map", {"icon": "mdi:grid"})
 # The job's toolpath with progress, like Makera Studio's monitor (controls; progress needs Tier 2).
 MONITOR_IMAGE = ("image", "monitor", "Monitor", {"icon": "mdi:map-marker-path"})
+MOTION_CHECK_IMAGE = ("image", "motion_check", "Motion check", {"icon": "mdi:shield-search"})

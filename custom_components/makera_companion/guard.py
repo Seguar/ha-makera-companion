@@ -5,6 +5,7 @@ Checks start_job programs and jogs against the board outline from the machine's 
 the top, down over the board) and safe_lower (slow, over the board). A refusal is a service
 error, an 'motion_refused' job event and a persistent notification."""
 import logging
+import os
 import time
 
 from homeassistant.components import persistent_notification
@@ -17,6 +18,8 @@ from .motion import (Board, Model, MotionError, Sim, top_line, xy_line, z_feed_l
 _LOGGER = logging.getLogger(__name__)
 MODEL_FILE = "machine.json"
 SIZE_LIMIT = 400.0
+PICTURE_DIR = "/media/makera_companion/motion"
+PICTURES_KEPT = 30
 
 
 class Guard:
@@ -25,6 +28,8 @@ class Guard:
         self.board = None            # {"name", "rect": [x0, y0, x1, y1] machine X/Y, "set_at"}
         self.active = False          # machine.json was found at the last check
         self.last_refusal = None     # {"at", "action", "reason"}
+        self.png = None              # the last motion check picture
+        self.last_check = None       # {"at", "action", "passed", "reason", "min_z", "moves", "path"}
 
     # ---------------------------------------------------------------- model and board
     def _path(self):
@@ -79,15 +84,53 @@ class Guard:
     def doc(self):
         return {"motion_guard": "on" if self.active else "off",
                 "motion_guard_info": {"board": self.board, "last_refusal": self.last_refusal,
-                                      "file": f"{DOMAIN}/{MODEL_FILE}"}}
+                                      "last_check": self.last_check, "file": f"{DOMAIN}/{MODEL_FILE}"}}
+
+    # ---------------------------------------------------------------- the picture
+    def _draw(self, sim, model, err, action, subtitle):
+        """Executor: render and keep the picture of a check. Never raises."""
+        from .motionview import render
+        try:
+            png = render(sim, model, err, title=action, subtitle=subtitle)
+        except Exception:                                  # noqa: BLE001 - a picture must not block a check
+            _LOGGER.exception("motion check picture for %s failed", action)
+            return None, None
+        path = os.path.join(PICTURE_DIR, time.strftime("%Y%m%d-%H%M%S") + ".png")
+        try:
+            os.makedirs(PICTURE_DIR, 0o755, True)
+            old = sorted(n for n in os.listdir(PICTURE_DIR) if n.endswith(".png"))
+            for n in old[:-(PICTURES_KEPT - 1)]:
+                os.remove(os.path.join(PICTURE_DIR, n))
+            with open(path, "wb") as f:
+                f.write(png)
+        except OSError as e:
+            _LOGGER.warning("motion check picture not saved: %s", e)
+            path = None
+        return png, path
+
+    async def picture(self, sim, model, err, action, subtitle=""):
+        """Draw a check (passed: err None), keep it as the motion_check image; returns its path."""
+        png, path = await self.hub.hass.async_add_executor_job(self._draw, sim, model, err, action, subtitle)
+        if png is None:
+            return None
+        self.png = png
+        self.last_check = {"at": time.time(), "action": action, "passed": err is None,
+                           "reason": str(err) if err is not None else None,
+                           "min_z": sim.min_z, "moves": sim.moves, "path": path}
+        self.hub.notify()
+        return path
 
     # ---------------------------------------------------------------- refusals
-    def refuse(self, action, err):
+    async def refuse(self, action, err, model=None, subtitle=""):
         reason = str(err)
         self.last_refusal = {"at": time.time(), "action": action, "reason": reason}
         _LOGGER.warning("motion guard refused %s: %s", action, reason)
+        sim = getattr(err, "sim", None)
+        path = None
+        if sim is not None and model is not None:
+            path = await self.picture(sim, model, err, action, subtitle)
         async_dispatcher_send(self.hub.hass, self.hub.signal_event, "motion_refused",
-                              {"action": action, "reason": reason})
+                              {"action": action, "reason": reason, "picture": path})
         persistent_notification.async_create(self.hub.hass, f"{action}: {reason}", "Makera: move refused",
                                              f"{DOMAIN}_motion_refused")
         self.hub.notify()
@@ -95,9 +138,13 @@ class Guard:
 
     # ---------------------------------------------------------------- checks
     def check_program(self, model, status, gcode, level_area=None, level_height=5.0):
-        """Raises MotionError. Runs in an executor (long files)."""
+        """Raises MotionError (its .sim has the moves up to the refusal). Runs in an executor
+        (long files). Returns run()'s result with "sim" for the picture."""
         sim = Sim(model, self.board_for(model, status), status, level_area, level_height)
-        return sim.run(gcode)
+        sim.trace = []
+        res = sim.run(gcode)
+        res["sim"] = sim
+        return res
 
     def check_jog(self, model, status, axis, sign, step):
         mpos = status.get("mpos")
@@ -106,6 +153,7 @@ class Guard:
         target = list(mpos)
         target[" XYZ".index(axis) - 1] += sign * step
         sim = Sim(model, self.board_for(model, status), status)
+        sim.trace = []
         kw = {"X": {"x": target[0]}, "Y": {"y": target[1]}, "Z": {"z": target[2]}}[axis]
         sim.move(1, machine=True, **kw)
 
@@ -143,6 +191,7 @@ class Guard:
             st = await s.status() or {}
             self._idle_status(st)
             sim = Sim(model, self.board_for(model, st), st)
+            sim.trace = []
             lines = [top_line(model), xy_line(x, y)]
             sim.move(0, z=model.clearance_z, machine=True)
             sim.move(0, x=x, y=y)
@@ -158,7 +207,7 @@ class Guard:
                 await s.console(line)
             res.update(lowered=lowered, target_mpos=[round(mx, 3), round(my, 3)], lines=lines,
                        note=None if lowered else "outside the board: stayed at the top")
-        await self._run("safe_move_to", seq)
+        await self._run("safe_move_to", seq, model)
         return res
 
     async def safe_lower(self, z, step=None, feed=50.0):
@@ -171,6 +220,7 @@ class Guard:
             if not 0 < feed <= model.max_lower_feed:
                 raise MotionError(f"feed {feed:g} is outside 1..{model.max_lower_feed:g} mm/min")
             sim = Sim(model, self.board_for(model, st), st)
+            sim.trace = []
             if sim.pos.top and sim.zoff is None:
                 raise MotionError("the head height is unknown")
             now = st["wpos_z"]
@@ -181,7 +231,7 @@ class Guard:
             line = z_feed_line(target, feed)
             await s.console(line)
             res.update(work_z=round(target, 4), line=line)
-        await self._run("safe_lower", seq)
+        await self._run("safe_lower", seq, model)
         return res
 
     async def _model_on(self):
@@ -195,9 +245,9 @@ class Guard:
         if st.get("state") not in ("Idle",):
             raise MotionError(f"the machine is {st.get('state') or 'not answering'}, not Idle")
 
-    async def _run(self, action, seq):
+    async def _run(self, action, seq, model):
         try:
             await self.controls._do(seq)
         except MotionError as err:
-            self.refuse(action, err)
+            await self.refuse(action, err, model)
 
