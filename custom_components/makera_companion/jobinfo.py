@@ -11,7 +11,7 @@ from .client import Session
 _LOGGER = logging.getLogger(__name__)
 TOOL_READ_DELAY_S = 2.0
 PROBE_TOOL = 0
-PROBE_NAME = "3D probe"   # the firmware asks for T0 before Z probing / auto-leveling (M495)
+PROBE_NAME = "wired Z probe"   # the firmware asks for T0 before Z probing / auto-leveling (M495)
 READ_TRIES = 10
 RETRY_S = 20.0
 END_CHECK_S = 3.0         # Idle this long inside a job: ask once whether a file still plays

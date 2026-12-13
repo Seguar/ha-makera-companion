@@ -102,7 +102,7 @@ Notes:
   under `/config/makera_companion/gcode`.
 - **Tool names:** at a tool prompt `sensor.makera_z1p_tool_wanted` names the bit to fit, from
   the file's tool list (Makera Studio's `;@MKR|TOOL` lines, `(T2: name)` comments, Fusion's tool
-  table); T0 is the 3D probe.
+  table); T0 is the wired Z probe.
   `sensor.makera_z1p_job_file` lists them in its `job_tools` attribute.
 - **Job end:** a job closes at once when it ends on its own (the file has stopped playing and
   the machine is Idle a few seconds later), after Stop or after the emergency stop; the
@@ -171,7 +171,7 @@ My jobs are mostly PCBs (FR4 and Rogers) and test coupons, and the agent does th
    Assistant can name each tool.
 2. **Upload and start.** The agent uploads the file with `upload_file`, checks the cutting
    area it gets back against the stock, and starts it with `start_job` and leveling.
-3. **Probe.** The machine asks for the 3D probe, and Telegram names it (`T0: 3D probe`). After
+3. **Probe.** The machine asks for the wired Z probe, and Telegram names it (`T0: wired Z probe`). After
    probing, the height map goes into the job's Telegram message. With the *height-map gate*
    on, a noisy map or a step (dust or a burr under the probe) pauses the job before the
    first cut; I clean the board and start again.

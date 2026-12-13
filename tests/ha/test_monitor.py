@@ -191,7 +191,7 @@ async def test_probe_prompt_keeps_its_tool(hass, socket_enabled, tmp_path):
             beacons(hub, "Tool", 2, time.time())
             hub.jobinfo.wanted = 0
             hub.jobinfo.on_event("started")
-            assert hub.jobinfo.doc()["tool_wanted"] == "T0: 3D probe"
+            assert hub.jobinfo.doc()["tool_wanted"] == "T0: wired Z probe"
             await hass.async_block_till_done()
 
 
