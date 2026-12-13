@@ -89,7 +89,7 @@ class Guard:
     # ---------------------------------------------------------------- the picture
     def _draw(self, sim, model, err, action, subtitle):
         """Executor: render and keep the picture of a check. Never raises."""
-        from .motionview import render
+        from .motion3d import combined as render
         try:
             png = render(sim, model, err, title=action, subtitle=subtitle)
         except Exception:                                  # noqa: BLE001 - a picture must not block a check
