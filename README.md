@@ -215,6 +215,17 @@ Notes:
   the file's tool list (Makera Studio's `;@MKR|TOOL` lines, `(T2: name)` comments, Fusion's tool
   table); T0 is the wired Z probe.
   `sensor.makera_z1p_job_file` lists them in its `job_tools` attribute.
+- **Z zero log** (Tier 2). The first complete reading for each board name from `set_board`
+  (otherwise `default`) sets its baseline. Use a new name for a new setup. The firmware
+  computes work Z as machine Z minus the work offset plus G92 minus the signed tool offset.
+  With G54 and no G92, the copper top is therefore `MPos_z - WPos_z - T.offset`.
+  The log infers a new zero from a change of at least 0.001 mm and a tool measurement from
+  an offset change after Tool. Polls can miss short changes and identical re-probes.
+  The sensor shows the last 10 entries for this board out of 200 saved across boards.
+  A change over 0.05 mm from baseline or a tool spread over 0.02 mm triggers a persistent
+  notification and a `z_drift` event with `kind` (`z0` or `tool`), `board`, signed `delta_mm`,
+  `limit_mm` and `tool`. Matching uses file tool names, including “SAME bit as T4”, or tool
+  numbers when names are unavailable. Only the height-map gate can also suspend an active job.
 - **Current tool and tool plan:** `sensor.makera_z1p_tool_current` says what is in the spindle
   (`T0: wired Z probe (measured -5.123)`, `none / not measured`) or the change in progress
   (`Changing T0: wired Z probe -> T3: V-bit 30 deg: measuring on the tool sensor`).
@@ -241,7 +252,7 @@ Notes:
 | `sensor.makera_z1p_job_started`, `_job_elapsed`, `_tool_changes` | current job |
 | `sensor.makera_z1p_last_job_duration` | attributes: start, end, result, tool_changes, tool_wait_min |
 | `sensor.makera_z1p_run_hours`, `_last_seen`, `_last_timelapse`, `_ip` | diagnostics; `_last_seen` changes only when the machine comes online (then it is that time) or goes offline (its last beacon) |
-| `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map |
+| `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map, motion_refused, z_drift |
 | `camera.makera_z1p_camera` | camera option |
 | `camera.makera_z1p_job_view` | camera + controls options |
 | `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine is online and not in Alarm) |
@@ -249,6 +260,7 @@ Notes:
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
 | `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`, `_motion_guard` (with manual control); `image.makera_z1p_height_map`, `image.makera_z1p_monitor`, `image.makera_z1p_motion_check` (with manual control) | controls |
 | `button.makera_z1p_jog_x_plus` … `_jog_z_minus`, `_home`, `_park`, `_spindle_on`, `_spindle_off`, `_sd_refresh`, `_sd_start`, `_unlock` (only in Alarm; attribute `halt_reason`); `select.makera_z1p_jog_step` / `_jog_speed` / `_sd_file`; `number.makera_z1p_spindle_speed` | manual control |
+| `sensor.makera_z1p_z_zero` | Tier 2 diagnostic, board top in machine mm with `board`, `log` and `last_flag` |
 | `sensor.makera_z1p_progress`, `_eta`, `_tool`, `_target_tool`, `_spindle_rpm`, `_feed`, `_halt_reason`, … | Tier 2 |
 
 How a job is detected: the machine is busy (Run, Tool, Hold, Pause, Wait or Home) for 30 s

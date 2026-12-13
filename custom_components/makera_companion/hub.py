@@ -6,6 +6,7 @@ import socket
 import time
 from datetime import datetime, timedelta, timezone
 
+from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -16,6 +17,7 @@ from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MA
                     CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, SIGNAL_EVENT,
                     SIGNAL_UPDATE, STORAGE_VERSION)
 from .jobs import Tracker
+from .zlog import ZLog
 from .protocol import CONTROL_PORT, UDP_PORT, parse_beacon
 from .controls import Controls
 from .manual import Manual
@@ -96,6 +98,7 @@ class MakeraHub:
         self.ip = entry.data.get("ip")
         self.port = entry.data.get("port")
         self.status = None                  # Tier 2 parsed status line, or None
+        self.zlog = ZLog()
         self.store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._transport = None
         self.ready = False
@@ -116,6 +119,8 @@ class MakeraHub:
 
     async def async_load(self):
         saved = await self.store.async_load()
+        if saved:
+            self.zlog.restore(saved.get("zlog"))
         if saved and self.controls and isinstance(saved.get("controls"), dict):
             c = saved["controls"]
             rpm, until = c.get("paused_rpm"), c.get("pause_pending_until")
@@ -315,13 +320,42 @@ class MakeraHub:
             if 0 < p < 100:
                 parsed["eta"] = iso_dt(time.time() + el * (100 - p) / p)
         self.status = parsed
+        if parsed and self.tier2_enabled:
+            self._log_z(parsed)
         if self.monitor:
             self.monitor.on_status()
         self._push(time.time(), force=True)
 
+    def _board_name(self):
+        board = self.manual.guard.board if self.manual else None
+        return board["name"] if board else "default"
+
+    def _log_z(self, parsed):
+        row = self.zlog.feed(parsed, iso(time.time()), self._board_name(),
+                             self.jobinfo.tools if self.jobinfo else {})
+        if not row:
+            return
+        self.save_soon()
+        for flag in row["flags"]:
+            async_dispatcher_send(self.hass, self.signal_event, "z_drift", flag)
+            persistent_notification.async_create(
+                self.hass, f"{flag['board']} T{flag['tool']} {flag['kind']} changed by "
+                f"{flag['delta_mm']:+.4f} mm (limit {flag['limit_mm']} mm).",
+                title=f"{self.name} Z drift")
+        if row["flags"] and self.map_gate_enabled() and self.tracker.job_active:
+            self.hass.async_create_task(self._hold_z(self.tracker.job_start))
+
+    async def _hold_z(self, start):
+        if self.stopped or self.tracker.job_start != start or time.time() < self.controls.pause_pending_until:
+            return
+        try:
+            await self.controls.hold_for_map()
+        except HomeAssistantError as err:
+            _LOGGER.error("%s: could not suspend after Z drift: %s", self.name, err)
+
     # --------------------------------------------------------------- outputs
     def _store_data(self):
-        data = {"saved_at": time.time(), "tracker": self.tracker.snapshot(), "last_timelapse": self.last_timelapse}
+        data = {"zlog": self.zlog.entries, "saved_at": time.time(), "tracker": self.tracker.snapshot(), "last_timelapse": self.last_timelapse}
         if self.jobinfo:
             data["jobinfo"] = self.jobinfo.snapshot()
         if self.controls:
@@ -382,6 +416,7 @@ class MakeraHub:
             "last_job_duration": lj["duration_min"] if lj else None, "last_job": lj,
             "run_hours": round(t.run_seconds / 3600.0, 3),
             "last_seen": iso_dt(seen or None), "ip": self.ip, "last_timelapse": self.last_timelapse,
+            **(self.zlog.doc(self._board_name()) if self.tier2_enabled else {}),
             **(self.jobinfo.doc() if self.jobinfo else {}),
             **(self.manual.guard.doc() if self.manual else {}),
             **(self.heightmap.doc() if self.heightmap else {}),

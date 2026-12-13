@@ -7,7 +7,7 @@ OBJECT_PREFIX = "makera_z1p"
 
 STATES = ["Idle", "Run", "Tool", "Alarm", "Hold", "Pause", "Home", "Wait", "Sleep", "offline"]
 EVENT_TYPES = ["started", "tool_change", "tool_done", "alarm", "finished", "lost", "timelapse", "height_map",
-               "motion_refused"]
+               "motion_refused", "z_drift"]
 RESULTS = ["done", "alarm", "lost"]
 
 # (platform, key, name, extra). Extra keys use HA's names: device_class, unit, state_class,
@@ -34,6 +34,7 @@ TIER1 = [
 # last_job attributes: start, end (ISO), duration_min, result (RESULTS), tool_changes, tool_wait_min
 
 TIER2 = [
+    ("sensor", "z_zero", "Z zero", {"unit": "mm", "precision": 4, "category": "diagnostic", "attributes": "z_zero_info"}),
     ("sensor", "progress", "Progress", {"unit": "%", "state_class": "measurement", "icon": "mdi:progress-clock"}),
     ("sensor", "played_lines", "Played lines", {"state_class": "measurement", "category": "diagnostic"}),
     ("sensor", "eta", "Estimated end", {"device_class": "timestamp"}),
