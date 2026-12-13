@@ -147,7 +147,7 @@ class Controls:
         self.pause_pending_until = time.time() + PAUSE_WAIT_S
         t.hold(time.time() + PAUSE_HOLD_S)
         self.hub.save_soon()
-        _LOGGER.warning("height map is noise: job suspended (%s)", "in tool change" if in_tool else "while running")
+        _LOGGER.warning("job suspended by gate (%s)", "in tool change" if in_tool else "while running")
         if t.state == "Pause":
             self.hub.hass.async_create_task(self.on_paused())
         return True

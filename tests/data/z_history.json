@@ -1,0 +1,13 @@
+[
+  [
+    {"entity_id":"sensor.makera_z1p_tool_current","last_updated":"2026-01-01T10:01:00Z","state":"T4: V-bit (measured -2.001)","attributes":{"tool":4,"offset_mm":-2.001}},
+    {"entity_id":"sensor.makera_z1p_tool_current","last_updated":"2026-01-01T10:02:00Z","state":"Changing","attributes":{"tool":4,"offset_mm":0,"changing":true}},
+    {"entity_id":"sensor.makera_z1p_tool_current","last_updated":"2026-01-01T10:03:00Z","state":"T5: SAME bit as T4 (measured -2.024)","attributes":{"tool":5,"offset_mm":-2.024}},
+    {"entity_id":"sensor.makera_z1p_tool_current","last_updated":"2026-01-01T11:01:00Z","state":"T4","attributes":{"tool":4,"offset_mm":-3.0}}
+  ],
+  [
+    {"entity_id":"sensor.makera_z1p_job_started","last_updated":"2026-01-01T10:00:00Z","state":"2026-01-01T10:00:00Z"},
+    {"entity_id":"sensor.makera_z1p_job_started","last_updated":"2026-01-01T11:00:00Z","state":"2026-01-01T11:00:00Z"}
+  ],
+  [{"entity_id":"sensor.makera_z1p_height_map_range","last_updated":"2026-01-01T10:00:30Z","state":"0.12"}]
+]

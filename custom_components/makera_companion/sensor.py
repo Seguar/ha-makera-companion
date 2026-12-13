@@ -12,7 +12,10 @@ async def async_setup_entry(hass, entry, async_add_entities):
     if hub.manual:
         ents += [MakeraSensor(hub, p, k, n, x) for p, k, n, x in MANUAL_SENSORS]
     if hub.tier2_enabled:
-        ents += [MakeraStatusSensor(hub, p, k, n, x) for p, k, n, x in TIER2 if p == "sensor"]
+        for p, k, n, x in TIER2:
+            if p == "sensor":
+                sensor = MakeraSensor if k == "z_zero" else MakeraStatusSensor
+                ents.append(sensor(hub, p, k, n, x))
     async_add_entities(ents)
 
 
