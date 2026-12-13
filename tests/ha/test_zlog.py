@@ -24,14 +24,17 @@ async def test_z_gate(hass, machine, gate):
         hub = entry.runtime_data
         machine.state = "Run"
         beacons(hub, "Run", 35, time.time() - 34)
-        for z in (-60, -60.1, -60.1):
+        # a tool prompt for T4, T4 measured (fixes the job's board top), then the zero moves
+        for state, tool, z in (("Tool", "2,-9.989,4", -60), ("Run", "4,-10.5,4", -60), ("Run", "4,-10.5,4", -60.1),
+                               ("Run", "4,-10.5,4", -60.1)):
+            machine.state, machine.tool = state, tool
             machine.pos = f"|MPos:0,0,{z}|WPos:0,0,0"
             status, _ = await tier2.query_status("127.0.0.1", machine.port)
             hub.set_status(status)
             await hass.async_block_till_done()
         sensor = hass.states.get("sensor.makera_z1p_z_zero")
-        assert float(sensor.state) == -50.111
+        assert float(sensor.state) == -49.6
         assert sensor.attributes["last_flag"]["delta_mm"] == -0.1
-        assert len(hub._store_data()["zlog"]) == 2
+        assert sensor.attributes["last_flag"]["scope"] == "job"
         assert hass.states.get("event.makera_z1p_job").attributes["event_type"] == "z_drift"
         assert machine.lines.count("suspend") == int(gate)

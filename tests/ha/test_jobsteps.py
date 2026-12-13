@@ -26,6 +26,7 @@ class UploadMachine(FakeMachine):
         self.lines = []                           # A2 console lines
         self.playing, self.abort_works = True, True
         self.pos = ""                             # '|MPos:..|WPos:..' for the motion guard tests
+        self.tool = "2,-9.989,2"                  # T: active, offset, target
 
     async def handle(self, reader, writer):
         r, up = P.FrameReader(), None
@@ -36,7 +37,7 @@ class UploadMachine(FakeMachine):
                     self.received.append((t, d))
                     if (t, d) == (0xA1, b"?"):
                         line = (f"<{self.state}|F:0.0,0.0,100.0|S:0,0,100.0,1,38.0,25.0,0,1,0,0"
-                                f"{self.pos}|T:2,-9.989,2|C:4,{self.functions},0,1>\n")
+                                f"{self.pos}|T:{self.tool}|C:4,{self.functions},0,1>\n")
                         writer.write(frame(0x81, line.encode()))
                     elif t == 0xA2:
                         self.lines.append(d.decode())

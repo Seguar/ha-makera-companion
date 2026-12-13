@@ -331,8 +331,11 @@ class MakeraHub:
         return board["name"] if board else "default"
 
     def _log_z(self, parsed):
+        t = self.tracker
+        named = bool(self.manual and self.manual.guard.board)
         row = self.zlog.feed(parsed, iso(time.time()), self._board_name(),
-                             self.jobinfo.tools if self.jobinfo else {})
+                             self.jobinfo.tools if self.jobinfo else {},
+                             job=t.job_start if t.job_active else None, named=named)
         if not row:
             return
         self.save_soon()
@@ -342,7 +345,8 @@ class MakeraHub:
                 self.hass, f"{flag['board']} T{flag['tool']} {flag['kind']} changed by "
                 f"{flag['delta_mm']:+.4f} mm (limit {flag['limit_mm']} mm).",
                 title=f"{self.name} Z drift")
-        if row["flags"] and self.map_gate_enabled() and self.tracker.job_active:
+        if (any(f["scope"] == "job" for f in row["flags"]) and self.map_gate_enabled()
+                and self.tracker.job_active):
             self.hass.async_create_task(self._hold_z(self.tracker.job_start))
 
     async def _hold_z(self, start):
