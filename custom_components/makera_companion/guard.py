@@ -50,6 +50,13 @@ class Guard:
         except (ValueError, KeyError, TypeError) as err:
             raise HomeAssistantError(f"Makera: {MODEL_FILE} is invalid: {err}") from err
 
+    async def refresh(self):
+        """Read machine.json once (the motion_guard sensor); a broken file is logged, not raised."""
+        try:
+            await self.model()
+        except HomeAssistantError as err:
+            _LOGGER.warning("%s", err)
+
     def board_for(self, model, status):
         if self.board:
             return Board(*self.board["rect"], name=self.board["name"])

@@ -59,6 +59,13 @@ async def test_off_without_machine_json(hass, machine, tmp_path):
         assert hass.states.get("sensor.makera_z1p_motion_guard").state == "off"
 
 
+async def test_sensor_on_from_the_start(hass, machine, tmp_path, model_file):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        assert hass.states.get("sensor.makera_z1p_motion_guard").state == "on"
+        assert machine.received == []                                     # reading the file sends nothing
+
+
 async def test_safe_move_to(hass, machine, tmp_path, model_file):
     park(machine)
     with patch.object(CL, "CONTROL_PORT", machine.port):

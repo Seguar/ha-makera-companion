@@ -127,6 +127,8 @@ class MakeraHub:
         if saved and self.manual:
             self.manual.restore(saved.get("plans"))
             self.manual.guard.restore(saved.get("board"))
+        if self.manual:
+            await self.manual.guard.refresh()          # the sensor shows on/off from the start
         if saved and isinstance(saved.get("last_timelapse"), str):
             self.last_timelapse = saved["last_timelapse"]
         if saved:
