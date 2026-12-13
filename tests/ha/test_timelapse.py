@@ -15,6 +15,7 @@ from custom_components.makera_companion import timelapse as T
 from custom_components.makera_companion.const import (CONF_CAMERA, CONF_NAME, CONF_TIMELAPSE, CONF_TIMELAPSE_SOURCE,
                                                       CONF_TIMELAPSE_S, DOMAIN)
 from custom_components.makera_companion.protocol import Beacon
+from custom_components.makera_companion.hub import iso
 
 NAME = "Makera_Z1P_000001"
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
@@ -71,6 +72,7 @@ async def test_timelapse_job(hass, socket_enabled, tmp_path):
         from homeassistant.helpers.dispatcher import async_dispatcher_connect
         async_dispatcher_connect(hass, hub.signal_event, lambda et, a: events.append((et, a)))
         hub.on_beacon(Beacon(NAME, "127.0.0.1", 2222, "0", "Idle"), time.time())
+        hub.tracker.job_start = time.time() - 30               # the job began 30 s before 'started'
         hub.timelapse.on_event("started")
         for _ in range(100):
             await asyncio.sleep(0.05)
@@ -87,6 +89,7 @@ async def test_timelapse_job(hass, socket_enabled, tmp_path):
         assert not os.listdir(root / "frames")                # frames removed after encoding
         tl = [a for e in events if isinstance(e, tuple) and e[0] == "timelapse" for a in [e[1]]]
         assert tl and tl[0]["path"] == out and tl[0]["frames"] >= 6
+        assert tl[0]["start"] == iso(hub.tracker.job_start)  # the job's start, as its messages carry
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
     await runner.cleanup()

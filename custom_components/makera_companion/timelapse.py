@@ -70,7 +70,9 @@ class Timelapse:
 
     def _begin(self):
         self._cancel()
-        self.started = time.time()
+        # The job's own start (backdated to its first busy beacon), so the timelapse event and
+        # the job's messages carry the same start time.
+        self.started = self.hub.tracker.job_start or time.time()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         self.frames_dir = os.path.join(self.root, "frames", stamp)
         self.count = 0
