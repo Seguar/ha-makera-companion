@@ -175,9 +175,13 @@ async def test_progress_from_status(hass, socket_enabled, tmp_path):
                 async def stop(self):
                     pass
             hub.tier2 = _T2()
-            hub.set_status({"state": "Run", "played_lines": 9, "progress": 50.0,
+            hub.set_status({"state": "Run", "played_lines": 9, "progress": 50.0, "mpos": [-140.0, -145.0, -20.0],
                             "wpos_x": 10.0, "wpos_y": 5.0, "wpos_z": -0.1, "tool": 2})
             assert await wait_for(lambda: hub.monitor.png != first)
+            assert hub.monitor.wco == (-150.0, -150.0)          # the job's place on the bed
+            hub.set_status({"state": "Run", "played_lines": 10, "progress": 55.0})   # no positions: kept
+            await asyncio.sleep(0.2)
+            assert hub.monitor.wco == (-150.0, -150.0)
 
 
 async def test_probe_prompt_keeps_its_tool(hass, socket_enabled, tmp_path):

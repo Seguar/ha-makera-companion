@@ -96,8 +96,11 @@ Notes:
   announced again.
 - **Monitor:** `image.makera_z1p_monitor` draws the job's toolpath from above: rapids light
   grey, cuts still to do grey, cuts done blue, the spindle as a red ring, with the file, line,
-  progress and ETA on top. Progress and position come from *Tier 2 status*; without it the
-  drawing is still made but does not advance. The file comes from HA's own upload, or is
+  progress and ETA on top. On the right, the bed (the machine's 206 × 206 mm travel, back at the
+  top) shows where the job's cutting area sits, with the work origin and the spindle; an area
+  that leaves the travel turns red. The area's size and X/Y range are listed under it. Progress,
+  position and the place on the bed come from *Tier 2 status* (machine minus work position);
+  without it the drawing is still made but does not advance. The file comes from HA's own upload, or is
   downloaded at the job's first tool prompt (see the table above); the last 30 files are kept
   under `/config/makera_companion/gcode`.
 - **Tool names:** at a tool prompt `sensor.makera_z1p_tool_wanted` names the bit to fit, from

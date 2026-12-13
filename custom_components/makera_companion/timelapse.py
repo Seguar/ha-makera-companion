@@ -32,7 +32,7 @@ FRAME_TIMEOUT = 8.0
 MIN_GAP = 1.0           # never grab faster than this
 VIEW_FRAME = (1280, 1024)   # composed frames: the camera picture at one size, so all match
 VIEW_WIDTH = 1600           # composed video width
-MARK_KEYS = ("played_lines", "progress", "wpos_x", "wpos_y", "wpos_z", "tool")
+MARK_KEYS = ("played_lines", "progress", "wpos_x", "wpos_y", "wpos_z", "tool", "mpos")
 
 
 def fps_for(frames: int) -> int:
@@ -180,7 +180,7 @@ def compose_frames(frames_dir, marks, tp, name, map_png):
     """Rewrite every fN.jpg as the job view: picture, toolpath at that frame's progress, height
     map. True if all frames were rewritten (they then share one size)."""
     from .heightmap import compose
-    from .monitor import header_lines, render
+    from .monitor import header_lines, render, work_offset
 
     names = sorted(n for n in os.listdir(frames_dir) if re.fullmatch(r"f\d{5}\.jpg", n))
     for n in names:
@@ -191,7 +191,7 @@ def compose_frames(frames_dir, marks, tp, name, map_png):
             line = mark.get("played_lines")
             pos = (mark.get("wpos_x"), mark.get("wpos_y")) if mark else None
             mon = render(tp, line if isinstance(line, int) and line > 0 else None, pos,
-                         header_lines(name, mark, tp))
+                         header_lines(name, mark, tp), wco=work_offset(mark))
         with open(path, "rb") as f:
             frame = f.read()
         out = compose(frame, map_png, mon, frame_size=VIEW_FRAME)

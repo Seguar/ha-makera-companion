@@ -37,6 +37,12 @@ FETCH_TRIES = 5             # a fetch that gave way to a user command starts aga
 FETCH_RETRY_S = 2.0
 SIZE = (960, 720)
 HEADER = 58
+# The bed in machine coordinates (MakeraZ1Firmware configZ1.default / configZ1Pro.default): both
+# axes home to max (0) and travel to the soft limit -206; anchor1 is Makera Studio's work-origin
+# corner at the front left.
+BED_X = (-206.0, 0.0)
+BED_Y = (-206.0, 0.0)
+ANCHOR = (-192.4, -194.3)
 
 _WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
 RAPID, CUT = 0, 1
@@ -135,8 +141,18 @@ def _arc(x0, y0, x1, y1, vals, cw):
     return pts
 
 
-def render(tp, line_now=None, pos=None, header=(), size=SIZE):
-    """PNG: rapids faint, cuts to do grey, cuts done blue, a red ring at the tool position."""
+def work_offset(status):
+    """Machine minus work position (X, Y) from a status, or None."""
+    m = (status or {}).get("mpos")
+    x, y = (status or {}).get("wpos_x"), (status or {}).get("wpos_y")
+    if not m or m[0] is None or m[1] is None or x is None or y is None:
+        return None
+    return (m[0] - x, m[1] - y)
+
+
+def render(tp, line_now=None, pos=None, header=(), size=SIZE, wco=None):
+    """PNG: rapids faint, cuts to do grey, cuts done blue, a red ring at the tool position; on the
+    right the bed with the job's cutting area on it (wco = machine minus work X/Y)."""
     from PIL import Image, ImageDraw, ImageFont
 
     w, h = size
@@ -148,6 +164,9 @@ def render(tp, line_now=None, pos=None, header=(), size=SIZE):
         big = small = ImageFont.load_default()
     xmin, ymin, xmax, ymax = tp["box"]
     pad = 24
+    panel = round(w * 0.24)
+    _bed(d, (w - panel, HEADER, w, h), tp["box"], pos, wco, small)
+    w -= panel                                         # the toolpath gets the rest
     sx = (w - 2 * pad) / max(xmax - xmin, 1e-6)
     sy = (h - HEADER - 2 * pad) / max(ymax - ymin, 1e-6)
     s = min(sx, sy)
@@ -175,12 +194,63 @@ def render(tp, line_now=None, pos=None, header=(), size=SIZE):
         d.ellipse([cx - 9, cy - 9, cx + 9, cy + 9], outline=(255, 255, 255), width=4)
         d.ellipse([cx - 7, cy - 7, cx + 7, cy + 7], outline=(211, 47, 47), width=3)
         d.ellipse([cx - 2, cy - 2, cx + 2, cy + 2], fill=(211, 47, 47))
+    w = size[0]
     d.line([(0, HEADER - 1), (w, HEADER - 1)], fill=(230, 232, 236))
     for i, text in enumerate(header[:2]):
         d.text((14, 8 + i * 26), text, font=big if i == 0 else small, fill=(25, 25, 25) if i == 0 else (90, 90, 90))
     buf = io.BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
+
+
+def _bed(d, area, box, pos, wco, font):
+    """The bed (machine coordinates) with the job's cutting area and the tool on it."""
+    left, top, right, bottom = area
+    d.line([(left, top), (left, bottom)], fill=(230, 232, 236))
+    pad = 14
+    bw, bh = BED_X[1] - BED_X[0], BED_Y[1] - BED_Y[0]
+    s = (right - left - 2 * pad) / bw
+    ox, oy = left + pad, top + 34
+
+    def p(x, y):                                       # machine X/Y -> pixels, +Y up (back at the top)
+        return (ox + (x - BED_X[0]) * s, oy + (BED_Y[1] - y) * s)
+
+    d.text((ox, top + 10), "Bed", font=font, fill=(25, 25, 25))
+    d.rectangle([p(BED_X[0], BED_Y[1]), p(BED_X[1], BED_Y[0])], outline=(160, 170, 184), width=2)
+    ax, ay = p(*ANCHOR)
+    d.line([(ax, ay), (ax + 10, ay)], fill=(160, 170, 184), width=2)
+    d.line([(ax, ay), (ax, ay - 10)], fill=(160, 170, 184), width=2)
+    xmin, ymin, xmax, ymax = box
+    lines = [f"Area {xmax - xmin:.1f} x {ymax - ymin:.1f} mm", f"X {xmin:.1f} .. {xmax:.1f}",
+             f"Y {ymin:.1f} .. {ymax:.1f}"]
+    colour = (90, 90, 90)
+    if wco is None:
+        lines += ["on the bed: needs", "Tier 2 status"]
+    else:
+        mx0, my0, mx1, my1 = xmin + wco[0], ymin + wco[1], xmax + wco[0], ymax + wco[1]
+        inside = BED_X[0] <= mx0 and mx1 <= BED_X[1] and BED_Y[0] <= my0 and my1 <= BED_Y[1]
+        edge = (21, 101, 192) if inside else (211, 47, 47)
+        c0 = p(max(mx0, BED_X[0]), min(my1, BED_Y[1]))
+        c1 = p(min(mx1, BED_X[1]), max(my0, BED_Y[0]))
+        if c0[0] <= c1[0] and c0[1] <= c1[1]:
+            cx, cy = (c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2          # a tiny area still shows
+            c0 = (min(c0[0], cx - 3), min(c0[1], cy - 3))
+            c1 = (max(c1[0], cx + 3), max(c1[1], cy + 3))
+            d.rectangle([c0, c1], fill=(187, 222, 251) if inside else (255, 205, 210), outline=edge, width=2)
+        ox0, oy0 = p(max(min(wco[0], BED_X[1]), BED_X[0]), max(min(wco[1], BED_Y[1]), BED_Y[0]))
+        d.line([(ox0 - 6, oy0), (ox0 + 6, oy0)], fill=(25, 25, 25), width=1)     # work origin
+        d.line([(ox0, oy0 - 6), (ox0, oy0 + 6)], fill=(25, 25, 25), width=1)
+        if pos and pos[0] is not None and pos[1] is not None:
+            tx, ty = p(pos[0] + wco[0], pos[1] + wco[1])
+            d.ellipse([tx - 4, ty - 4, tx + 4, ty + 4], fill=(211, 47, 47))
+        lines += ["origin (machine)", f"X {wco[0]:.1f}  Y {wco[1]:.1f}"]
+        if not inside:
+            lines.append("OUTSIDE THE TRAVEL")
+            colour = (211, 47, 47)
+    y = oy + bh * s + 12
+    for i, text in enumerate(lines):
+        d.text((ox, y + i * 20), text, font=font, fill=colour if i == len(lines) - 1 and colour != (90, 90, 90)
+               else (25, 25, 25) if i == 0 else (90, 90, 90))
 
 
 def header_lines(name, status, tp, eta=None):
@@ -224,6 +294,7 @@ class Monitor:
         self.tools = {}
         self.updated = 0.0
         self._render_task = None
+        self.wco = None              # machine minus work X/Y, from Tier 2 (last known)
         self._fetch_task = None
         self._pending = False
 
@@ -362,13 +433,14 @@ class Monitor:
             st = self.hub.status if (self.hub.tier2 and self.hub.tier2.fresh()) else None
             line = st.get("played_lines") if st else None
             pos = (st.get("wpos_x"), st.get("wpos_y")) if st else None
+            self.wco = work_offset(st) or self.wco          # the last known work origin
             eta = None
             if st and st.get("eta") is not None:
                 from homeassistant.util import dt as dt_util
                 eta = dt_util.as_local(st["eta"]).strftime("%H:%M")
             png = await self.hub.hass.async_add_executor_job(
                 render, tp, line if isinstance(line, int) and line > 0 else None, pos,
-                header_lines(name, st, tp, eta))
+                header_lines(name, st, tp, eta), SIZE, self.wco)
             if name != self.name:
                 return
             self.png, self.updated = png, time.time()

@@ -109,6 +109,9 @@ def demo_gcode():
     return "\n".join(out)
 
 
+WCO = (-160.0, -150.0)        # where the demo's work origin sits on the bed (machine X/Y)
+
+
 def status_at(tp, line, started_min=0.0, total_min=38.0):
     """What Tier 2 status would say at this file line: progress, position, tool."""
     seg = next((s for s in tp["segs"] if s[0] >= line), tp["segs"][-1])
@@ -120,7 +123,8 @@ def status_at(tp, line, started_min=0.0, total_min=38.0):
 
 def monitor_png(tp, line, size=M.SIZE):
     st, eta = status_at(tp, line)
-    return M.render(tp, line, (st["wpos_x"], st["wpos_y"]), M.header_lines("demo.cnc", st, tp, eta), size=size)
+    return M.render(tp, line, (st["wpos_x"], st["wpos_y"]), M.header_lines("demo.cnc", st, tp, eta), size=size,
+                    wco=WCO)
 
 
 def main():

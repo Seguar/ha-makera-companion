@@ -96,3 +96,30 @@ class Toolpath(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Bed(unittest.TestCase):
+    def test_work_offset(self):
+        st = {"mpos": [-150.0, -120.0, -5.0], "wpos_x": 10.0, "wpos_y": 20.0}
+        self.assertEqual(M.work_offset(st), (-160.0, -140.0))
+        self.assertIsNone(M.work_offset({"wpos_x": 1.0, "wpos_y": 2.0}))
+        self.assertIsNone(M.work_offset(None))
+
+    def _panel(self, wco):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("no Pillow")
+        tp = M.parse_toolpath(PROBE_SPOT)
+        im = Image.open(io.BytesIO(M.render(tp, 11, (70.5, 60.0), ("x", "y"), wco=wco))).convert("RGB")
+        w, h = im.size
+        panel = im.crop((w - round(w * 0.24), M.HEADER, w, h))
+        return {panel.getpixel((x, y)) for x in range(panel.width) for y in range(panel.height)}
+
+    def test_area_on_the_bed(self):
+        inside = self._panel((-150.0, -150.0))           # area at machine X -80..-79, Y -90..-89
+        self.assertIn((21, 101, 192), inside)            # blue outline: inside the travel
+        self.assertNotIn((255, 205, 210), inside)
+        outside = self._panel((-300.0, -150.0))          # 230 mm left of the machine's X max: off the bed
+        self.assertNotIn((187, 222, 251), outside)
+        self.assertIn((211, 47, 47), outside)            # "OUTSIDE THE TRAVEL" in red
