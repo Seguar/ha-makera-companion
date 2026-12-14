@@ -14,7 +14,7 @@ from time import monotonic, time
 from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN
+from .const import CONF_OPERATOR_TOOL_CHECK, DOMAIN
 from .jobplan import tool_changes, tool_path
 from .protocol import parse_tools
 
@@ -186,6 +186,8 @@ def _user(context):
 class ToolCheck:
     def __init__(self, hub):
         self.hub = hub
+        # Per entry, fixed for the life of this hub. Unload discards outstanding checks.
+        self.enabled = hub.opts[CONF_OPERATOR_TOOL_CHECK] is not False
         self.pending = None
         self.notification = f"{DOMAIN}_tool_check_{hub.entry.entry_id}"
 
@@ -209,6 +211,8 @@ class ToolCheck:
 
     def test_cancel(self, name, status):
         """Exercise the UI and normal cancel path without a code, operator or start settings."""
+        if not self.enabled:
+            raise HomeAssistantError("Makera: operator tool check is off")
         if self.pending:
             raise HomeAssistantError("Makera: a tool check is already open")
         req = Request("Cancellation test", name, status["tool"], None, status_key(status), ())
@@ -216,6 +220,8 @@ class ToolCheck:
         self._show()
 
     def doc(self):
+        if not self.enabled:
+            return {"tool_check": "off", "tool_check_info": {}}
         p = self.pending
         if not p:
             return {"tool_check": "idle", "tool_check_info": {}}
@@ -284,6 +290,8 @@ class ToolCheck:
 
     def require(self, request, attempt, context):
         """Last synchronous step before writing. 'attempt' predates any wait for the lock."""
+        if not self.enabled:
+            return
         self.tick()
         p = self.pending
         if attempt is not p:

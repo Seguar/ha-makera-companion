@@ -47,9 +47,10 @@
         "sections": {
           "advanced": {
             "name": "Advanced",
-            "description": "Manual control acts on a real machine. Inspect the installed tool in person when HA requests a tool check.",
+            "description": "With Operator tool check off, starting a job or accepting a tool change can move the machine immediately. Check the installed tool before the request.",
             "data": {
-              "manual": "Manual control: jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)"
+              "manual": "Manual control: jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)",
+              "operator_tool_check": "Operator tool check"
             }
           }
         }
@@ -110,7 +111,7 @@
     },
     "start_job": {
       "name": "Start a job",
-      "description": "Starts an SD file while idle with Manual control enabled. If a tool could be used without a prompt, the first attempt requests a physical tool check. This includes leveling with T0 already active. After inspection, the same operator must repeat the action.",
+      "description": "Starts an SD file while idle with Manual control enabled. With Operator tool check on, inspect and retry if a tool could be used without a prompt, including leveling with T0 active. With it off, motion can begin on the first request.",
       "fields": {
         "name": {
           "name": "File",
@@ -142,11 +143,11 @@
         },
         "force": {
           "name": "Force",
-          "description": "Allow a same-tool start without leveling after a physical tool check. The controller will skip the change and measurement."
+          "description": "Allow a same-tool start without leveling. The operator check still applies when enabled. The controller will skip the change and measurement."
         },
         "force_motion": {
           "name": "Force motion",
-          "description": "Skip motion simulation. The physical tool check still applies."
+          "description": "Skip motion simulation. The operator tool check still applies when enabled."
         }
       }
     },
@@ -160,7 +161,7 @@
         },
         "test_cancel": {
           "name": "Test cancellation",
-          "description": "When a passed check requires inspection before starting, show a cancel-only prompt. It cannot verify a tool or start a job."
+          "description": "Requires Operator tool check. When inspection is needed before starting, show a cancel-only prompt. It cannot verify a tool or start a job."
         },
         "overlap": {
           "name": "Allow overlapping cuts",
@@ -190,7 +191,7 @@
     },
     "confirm_tool_change": {
       "name": "Confirm tool change",
-      "description": "While a manual Z1 waits in Tool, request a check of the live target. Inspect the tool, enter its ID and code in Physical tool, then repeat this action to send M490.2. The machine can move immediately.",
+      "description": "Accept the live tool request while a manual Z1 waits in Tool. With Operator tool check on, inspect the tool and repeat after verification. With it off, this sends M490.2 immediately and the machine can move.",
       "fields": {
         "config_entry_id": {
           "name": "Machine",

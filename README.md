@@ -12,7 +12,7 @@ made by or affiliated with Makera.
   monitor that draws the toolpath and follows the cut, and the auto-leveling height map with
   a warning when some probe points look wrong.
 - Optional manual control adds jog, home, park, spindle, SD upload and playback, work origin
-  and leveling. [Physical tool checks](#physical-tool-checks) require an operator when the
+  and leveling. By default, [physical tool checks](#physical-tool-checks) require an operator when the
   controller could skip a tool prompt and at each manual change confirmed through HA.
 
 Tested on a Z1 Pro with Home Assistant 2026.2 to 2026.12. The Z1 should work the same way but
@@ -59,7 +59,7 @@ Nothing, unless you turn options on. Every command comes from a fixed list in
 [`client.py`](custom_components/makera_companion/client.py); numbers are range-checked, file
 names must come from the machine's own file list, and there is no way to send free-form G-code.
 
-| Option (all off by default) | What it does on the machine |
+| Option | What it does on the machine |
 |---|---|
 | — (always) | Listens to the UDP broadcast only. On a Carvera Air (experimental) also the status query `?`, always, since its broadcast has no state: a plain `?` first and, only if no line comes back, the `?` frame; then only the one that answered. |
 | Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
@@ -67,6 +67,7 @@ names must come from the machine's own file list, and there is no way to send fr
 | Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. For the monitor, downloads the job's file (`download /sd/gcodes/<file>`) only while the machine waits at a tool prompt, never while it cuts (the Wi-Fi module streams the running file to the controller), and not at all when the file was uploaded through HA. |
 | Height-map gate | With Controls: `suspend` once, when the job's probed height map is noise (see below). Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
 | Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. Services (below): file upload to `/sd/gcodes` (the Wi-Fi module's transfer, as Makera Studio), work origin `G10L20P0 X.. Y..`, `buffer M495 …` (Studio's Z probe + leveling line) before `play`, and `M490.2` (tool change done) only while the machine waits in Tool on a manual tool changer. Unlock `$X` clears an Alarm (nothing moves; home before the next job), only while the machine is in Alarm and only for halt reasons that need no reset or power cycle: hard limit, motor errors, spindle stall, SD error and spindle alarm are refused. |
+| Operator tool check (advanced) | On by default. With Manual control enabled, ask for inspection before silent starts and manual tool acceptance. Switching it off permits immediate action on the first request. |
 | Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
 
 The integration cannot tell whether someone is standing at the machine. Pause, resume, stop and
@@ -162,7 +163,7 @@ Notes:
     runs the same check from the machine's real position without starting anything: it reads
     the status only. The answer is `passed`, the refused `line` and `reason`, or the deepest
     work Z, and the picture's path. The separate `tool_check.when` result is `before_start`,
-    `at_prompt` or `blocked`. A passing motion simulation cannot grant a tool check.
+    `at_prompt`, `disabled` or `blocked`. A passing motion simulation cannot grant a tool check.
 
   All `machine.json` keys are optional. X/Y and `_mz` values use machine coordinates.
 
@@ -206,7 +207,7 @@ Notes:
   in these exact formats.
 - **Same tool without leveling.** A known first change to the reported active tool still
   blocks the SD start button and the normal service call. The controller skips measurement.
-  `force: true` lets `start_job` request a physical tool check for this case.
+  `force: true` overrides this same-tool refusal. The operator check still applies when enabled.
 - **Restart inside a job:** a file started again within the job-end window (Idle for at least
   20 s, then a tool prompt) stays part of the same job, but its new probing is read and
   announced again.
@@ -284,8 +285,23 @@ the file has ended or was stopped, see above). Both times are options.
 
 ## Physical tool checks
 
-The Z1 can report a tool after someone has removed it. A camera frame can also be stale
-or show only part of the spindle. Inspect the actual tool against the job's setup sheet.
+**Options → Advanced → Operator tool check** is on by default for each Z1, including
+upgrades. Turn it off for one machine to skip the additional HA inspection prompt.
+The Tool check sensor reads `off`. **Start job, Start selected file and Confirm tool
+change can then move the machine on the first request.** No code, notification or
+retry is issued. Firmware tool prompts still require explicit acceptance. Changing
+the option reloads the entry and discards pending checks. It never starts a job.
+The motion guard, height-map gate, status checks, tool names and tool plan are unchanged.
+
+The Z1 can remember a removed tool. Its camera (`camera.makera_z1p_camera`) points at
+the bed. The tool may be visible when the head is low over the front of the board,
+but a high spindle can be entirely outside the frame. A camera image alone cannot
+establish the fitted tool. Report the controller's current tool and the intended tool
+plan before each run, and state when the actual tool is out of view.
+
+### With operator checks on
+
+Inspect the actual tool against the job's setup sheet.
 With Manual control enabled, HA asks for this inspection before a silent start and at
 each manual tool acceptance. This feature has been tested locally against a simulated
 Z1. The [built-in card example](examples/tool_check.yaml) uses typed responses.
@@ -370,7 +386,7 @@ the entities like any other state:
 | check a file's moves before starting it | `makera_companion.check_job` (`name`, `leveling`, optional `overlap`); the picture is `image.makera_z1p_motion_check` |
 | record a board or clear earlier cuts | `makera_companion.set_board` (`name`, optional `width`, `height`, `x`, `y`, `clear`) |
 | move over the work without hitting anything | `makera_companion.safe_move_to`, then `safe_lower` for a touch-off |
-| request a tool inspection | `makera_companion.confirm_tool_change` while in Tool, then wait for the operator |
+| accept a manual tool change | `makera_companion.confirm_tool_change` while in Tool. With operator checks on, wait for inspection and a separate acceptance. With checks off, the first call accepts the change. |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |
 
 The same services work from an automation, a script or the REST API. The limits stay the same
@@ -394,7 +410,7 @@ My jobs are mostly PCBs (FR4 and Rogers) and test coupons, and the agent does th
    on, a noisy map or a step (dust or a burr under the probe) pauses the job before the
    first cut; I clean the board and start again.
 4. **Tools.** At each tool prompt Telegram names the bit to fit. I check it in person
-   and complete the physical tool check when I use HA to confirm the change.
+   and complete the HA inspection prompt if enabled before accepting the change.
 5. **Cut.** One Telegram message per job follows it: state, progress, the job view photo,
    and Pause / Stop / Emergency stop buttons.
 6. **End.** The job closes as soon as the file ends; the message becomes the summary and is

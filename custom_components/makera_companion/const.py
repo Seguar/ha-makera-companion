@@ -9,6 +9,7 @@ CONF_OFFLINE_S = "offline_s"
 CONF_CAMERA = "camera"
 CONF_CONTROLS = "controls"
 CONF_MANUAL = "manual"                # advanced: jog / home / park / spindle / start a file
+CONF_OPERATOR_TOOL_CHECK = "operator_tool_check"
 CONF_MAP_GATE = "height_map_gate"     # suspend the job when the probed height map is noise
 CONF_TIMELAPSE = "timelapse"
 CONF_TIMELAPSE_S = "timelapse_interval_s"
@@ -25,6 +26,7 @@ DEFAULTS = {
     CONF_CAMERA: False,
     CONF_CONTROLS: False,
     CONF_MANUAL: False,
+    CONF_OPERATOR_TOOL_CHECK: True,   # preserve 0.4.1 unless this particular machine opts out
     CONF_MAP_GATE: False,
     CONF_TIMELAPSE: False,
     CONF_TIMELAPSE_S: 15,

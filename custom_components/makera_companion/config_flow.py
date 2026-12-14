@@ -9,7 +9,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 
 from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MAP_GATE, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
-                    CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, TIMELAPSE_SOURCES)
+                    CONF_OPERATOR_TOOL_CHECK, CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, TIMELAPSE_SOURCES)
 from .entity import model_of
 from .hub import AIR_DEFAULTS, AIR_FORCED, make_socket
 from .protocol import family, known_name, parse_beacon
@@ -93,7 +93,8 @@ class MakeraOptionsFlow(OptionsFlow):
         if user_input is not None:
             data = {**user_input}
             advanced = data.pop(ADVANCED, None) or {}
-            data[CONF_MANUAL] = bool(advanced.get(CONF_MANUAL, o[CONF_MANUAL]))
+            for key in (CONF_MANUAL, CONF_OPERATOR_TOOL_CHECK):
+                data[key] = advanced.get(key, o[key])
             if not data.get(CONF_CONTROLS):
                 data[CONF_MANUAL] = False               # manual control needs the controls
                 data[CONF_MAP_GATE] = False             # so does the height-map gate
@@ -113,7 +114,10 @@ class MakeraOptionsFlow(OptionsFlow):
             vol.Required(CONF_TIER2_IDLE_S, default=o[CONF_TIER2_IDLE_S]): vol.All(int, vol.Range(min=10, max=3600)),
             # Manual control sits in a folded section (HA 2026.12 deprecated show_advanced_options).
             vol.Required(ADVANCED): section(
-                vol.Schema({vol.Required(CONF_MANUAL, default=o[CONF_MANUAL]): bool}),
+                vol.Schema({
+                    vol.Required(CONF_MANUAL, default=o[CONF_MANUAL]): bool,
+                    vol.Required(CONF_OPERATOR_TOOL_CHECK, default=o[CONF_OPERATOR_TOOL_CHECK]): bool,
+                }),
                 {"collapsed": not o[CONF_MANUAL]}),
         })
         return self.async_show_form(step_id="init", data_schema=schema)

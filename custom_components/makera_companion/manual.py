@@ -271,7 +271,7 @@ class Manual:
         """'buffer M495 ...' (Z probe + leveling over the file's cutting area), then 'play'
         100 ms later, as Makera Studio does. The area is known from this module's upload.
         Without leveling, refused (unless force) when the file's first tool change is to the tool
-        reported active. Force still requires a physical tool check."""
+        reported active. Force does not override the operator tool check setting."""
         self._check("start")
         attempt = self.tool_check.pending
         stop_count = self._stop_count
@@ -303,8 +303,8 @@ class Manual:
             if not line and not force and first is not None and first >= 0 and st.get("tool") == first:
                 raise HomeAssistantError(
                     f"Makera: controller reports T{first} already active. The first change to T{first} "
-                    "will skip the prompt and measurement. Use leveling or request a physical tool check "
-                    "with force: true")
+                    "will skip the prompt and measurement. Use leveling or inspect the tool before "
+                    "using force: true")
             if model and not force_motion:
                 try:
                     plan = await self.hub.hass.async_add_executor_job(
@@ -362,6 +362,8 @@ class Manual:
         if not safe_name(name):
             raise HomeAssistantError(f"Makera: bad file name {name!r}")
         stop_count = self._stop_count
+        if test_cancel and not self.tool_check.enabled:
+            raise HomeAssistantError("Makera: operator tool check is off")
         if test_cancel and (not self.idle() or self.tool_check.pending):
             raise HomeAssistantError("Makera: cancellation test needs Idle with no open tool check")
         model = await self.guard.model()
@@ -388,6 +390,8 @@ class Manual:
             self.tool_check.observe(st)
         await self.controls._do(seq)
         preview = program.preview(st, level, self._uploaded.get(name))
+        if not self.tool_check.enabled and preview["when"] != "blocked":
+            preview = {"when": "disabled", "tool": preview["tool"]}
         how = "leveled" if level else "not leveled"
         try:
             plan = await self.hub.hass.async_add_executor_job(

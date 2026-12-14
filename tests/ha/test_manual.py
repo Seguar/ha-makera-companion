@@ -8,7 +8,7 @@ from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.makera_companion import client as CL
-from custom_components.makera_companion.const import CONF_CONTROLS, CONF_MANUAL, CONF_NAME, DOMAIN
+from custom_components.makera_companion.const import CONF_CONTROLS, CONF_MANUAL, CONF_NAME, CONF_OPERATOR_TOOL_CHECK, DOMAIN
 
 from test_controls import NAME, FakeMachine, beacons, frame, setup as setup_controls
 
@@ -44,9 +44,12 @@ async def machine(socket_enabled):
         yield m
 
 
-async def setup(hass, m, manual=True):
+async def setup(hass, m, manual=True, *, operator_tool_check=None):
+    options = {CONF_CONTROLS: True, CONF_MANUAL: manual}
+    if operator_tool_check is not None:
+        options[CONF_OPERATOR_TOOL_CHECK] = operator_tool_check
     entry = MockConfigEntry(domain=DOMAIN, unique_id=NAME, data={CONF_NAME: NAME, "ip": None, "port": None},
-                            options={CONF_CONTROLS: True, CONF_MANUAL: manual})
+                            options=options)
     entry.add_to_hass(hass)
     with patch("custom_components.makera_companion.hub.MakeraHub._listen", AsyncMock(return_value=None)), \
          patch("custom_components.makera_companion.controls.Controls.start"):
@@ -156,9 +159,12 @@ async def test_option_in_advanced_section(hass, machine):
                           "tier2_interval_idle_s": 60})
     assert res["data"][CONF_MANUAL] is False        # manual control needs the controls
     assert "advanced" not in res["data"]
+    assert res["data"][CONF_OPERATOR_TOOL_CHECK] is True
     form = await hass.config_entries.options.async_init(entry.entry_id)
     res = await hass.config_entries.options.async_configure(
-        form["flow_id"], {**{k: v for k, v in res["data"].items() if k != CONF_MANUAL}, CONF_CONTROLS: True, "advanced": {CONF_MANUAL: True}})
+        form["flow_id"], {**{k: v for k, v in res["data"].items() if k not in (CONF_MANUAL, CONF_OPERATOR_TOOL_CHECK)},
+                          CONF_CONTROLS: True, "advanced": {CONF_MANUAL: True, CONF_OPERATOR_TOOL_CHECK: False}})
+    assert res["data"][CONF_OPERATOR_TOOL_CHECK] is False
     assert res["data"][CONF_MANUAL] is True and "advanced" not in res["data"]
 
 
