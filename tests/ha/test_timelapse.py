@@ -106,3 +106,45 @@ async def test_too_few_frames_dropped(hass, tmp_path):
     (d / "f00001.jpg").write_bytes(b"x")
     await tl._encode(str(d), time.time())
     assert not d.exists() and tl.last_path is None
+
+
+async def test_frames_of_a_failed_video_are_kept_for_a_week(hass, tmp_path):
+    class Hub:
+        heightmap = monitor = None
+    hub = Hub()
+    hub.hass = hass
+    tl = T.Timelapse(hub, 5, root=str(tmp_path))
+    kept, orphan, current = (tmp_path / "frames" / n for n in ("kept", "orphan", "now"))
+    for d in (kept, orphan, current):
+        d.mkdir(parents=True)
+        for n in range(1, 6):
+            (d / f"f{n:05d}.jpg").write_bytes(b"x")
+    with patch.object(T.shutil, "which", return_value=None):       # no ffmpeg: the frames stay
+        await tl._encode(str(kept), time.time())
+    assert (kept / T.KEPT).exists()
+    old = time.time() - 2 * T.ORPHAN_S
+    for d in (kept, orphan):
+        os.utime(d, (old, old))
+    T._prune_frames(str(tmp_path / "frames"), str(current))
+    assert kept.exists() and current.exists() and not orphan.exists()
+    old = time.time() - T.KEPT_S - 60
+    os.utime(kept, (old, old))
+    T._prune_frames(str(tmp_path / "frames"), str(current))
+    assert not kept.exists()
+
+
+def test_z1_download_goes_on_in_alarm():
+    """A job that ended in an emergency stop is the recording most worth having."""
+    class Tracker:
+        job_active, state = False, "Alarm"
+
+    class Hub:
+        tracker, controls = Tracker(), None
+
+        def z1_allowed(self):
+            return True
+    tl = T.Z1Timelapse.__new__(T.Z1Timelapse)
+    tl.hub = Hub()
+    assert tl._keep_going()
+    Tracker.state = "Run"
+    assert not tl._keep_going()

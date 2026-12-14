@@ -20,6 +20,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class MakeraSensor(MakeraEntity, SensorEntity):
+    _unrecorded_attributes = frozenset({"grid"})     # the height map's points: shown, not kept in history
+
     def __init__(self, hub, platform, key, name, extra):
         super().__init__(hub, platform, key, name, extra)
         if "device_class" in extra:

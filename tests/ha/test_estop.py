@@ -26,7 +26,7 @@ async def test_estop_sends_ctrl_x(hass, machine):
         await hass.async_block_till_done()
         assert hass.states.get("button.makera_z1p_estop").state == "unavailable"
         assert hub.controls.alarm == {"code": 1, "reason": "manual"}
-        with pytest.raises(HomeAssistantError):
+        with pytest.raises(HomeAssistantError, match="already in Alarm"):     # it would replace the halt reason
             await hub.controls.emergency_stop()
 
 

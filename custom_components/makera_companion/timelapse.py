@@ -20,13 +20,16 @@ import shutil
 import time
 from datetime import datetime
 
+ROOT = "/media/makera_companion"      # the hub passes <local media folder>/makera_companion
 _LOGGER = logging.getLogger(__name__)
 
-ROOT = "/media/makera_companion"
 TARGET_S = 15            # aim for a video this long
 MIN_FPS, MAX_FPS = 4, 30
 KEEP = 10
 MIN_FRAMES = 4
+ORPHAN_S = 3600          # a frame folder untouched this long belongs to no running job
+KEPT = ".kept"           # marks a frame folder kept because its video could not be made
+KEPT_S = 7 * 86400       # ... and how long it stays
 SIZE = (960, 720)        # the camera sends 1280x1024 and 640x480; scale and pad to one size
 FRAME_TIMEOUT = 8.0
 MIN_GAP = 1.0           # never grab faster than this
@@ -111,6 +114,7 @@ class Timelapse:
     async def _capture(self):
         hass = self.hub.hass
         await hass.async_add_executor_job(os.makedirs, self.frames_dir, 0o755, True)
+        await hass.async_add_executor_job(_prune_frames, os.path.dirname(self.frames_dir), self.frames_dir)
         while True:
             t0 = time.monotonic()
             try:
@@ -150,7 +154,8 @@ class Timelapse:
                 _LOGGER.warning("timelapse: job view frames failed (%s); plain frames used", err)
         binary = shutil.which("ffmpeg")
         if not binary:
-            _LOGGER.warning("timelapse: ffmpeg not found; frames kept in %s", frames_dir)
+            await hass.async_add_executor_job(_keep_frames, frames_dir)
+            _LOGGER.warning("timelapse: ffmpeg not found; frames kept for a week in %s", frames_dir)
             return
         out_dir = os.path.join(self.root, "timelapse")
         await hass.async_add_executor_job(os.makedirs, out_dir, 0o755, True)
@@ -163,10 +168,12 @@ class Timelapse:
             _, err = await asyncio.wait_for(proc.communicate(), 600)
         except asyncio.TimeoutError:
             proc.kill()
-            _LOGGER.warning("timelapse: ffmpeg timed out; frames kept in %s", frames_dir)
+            await hass.async_add_executor_job(_keep_frames, frames_dir)
+            _LOGGER.warning("timelapse: ffmpeg timed out; frames kept for a week in %s", frames_dir)
             return
         if proc.returncode != 0 or not os.path.exists(out):
-            _LOGGER.warning("timelapse: ffmpeg failed (%s): %s; frames kept in %s",
+            await hass.async_add_executor_job(_keep_frames, frames_dir)
+            _LOGGER.warning("timelapse: ffmpeg failed (%s): %s; frames kept for a week in %s",
                             proc.returncode, err.decode(errors="replace")[-300:], frames_dir)
             return
         await hass.async_add_executor_job(shutil.rmtree, frames_dir, True)
@@ -214,6 +221,34 @@ def _keep_debug(root, name, data):
         f.write(data)
 
 
+def _keep_frames(frames_dir):
+    try:
+        with open(os.path.join(frames_dir, KEPT), "w"):
+            pass
+    except OSError:
+        pass
+
+
+def _prune_frames(base, current):
+    """Frame folders left by a restart in the middle of a job (their job never 'finished'),
+    and after KEPT_S those kept because their video could not be made."""
+    now = time.time()
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    for n in names:
+        path = os.path.join(base, n)
+        try:
+            if path == current or not os.path.isdir(path):
+                continue
+            limit = KEPT_S if os.path.exists(os.path.join(path, KEPT)) else ORPHAN_S
+            if now - os.path.getmtime(path) > limit:
+                shutil.rmtree(path, True)
+        except OSError:
+            pass
+
+
 def _count(d):
     try:
         return sum(1 for n in os.listdir(d) if n.endswith(".jpg"))
@@ -229,6 +264,8 @@ def _prune(d, keep):
 
 # ------------------------------------------------------------------ Z1 recording (default source)
 SETTLE_S = 20            # let the machine close its last video segment
+SEGMENT_TRIES = 8        # a download that gave way to a command or a new move is tried again
+QUIET_WAIT_S = 600       # ... once the machine is idle again, waiting at most this long
 SEGMENT_SLACK_S = 180    # a segment may start this long before the tracker's job start
 MAX_BYTES = 1_500_000_000
 VIDEO_RE = re.compile(r"-(\d{8}_\d{6})\.avi$")
@@ -285,7 +322,19 @@ class Z1Timelapse:
         self._cancel()
 
     def _keep_going(self):
-        return self.hub.z1_allowed() and not self.hub.tracker.job_active
+        """Checked between blocks: the download stops when the machine starts to move or a
+        command of the user waits for the connection."""
+        t, c = self.hub.tracker, self.hub.controls
+        return (self.hub.z1_allowed() and not t.job_active and t.state in ("Idle", "Sleep", "Alarm")
+                and not (c and c.waiting))
+
+    async def _quiet(self):
+        deadline = time.monotonic() + QUIET_WAIT_S
+        while not self._keep_going():
+            if self.hub.tracker.job_active or time.monotonic() > deadline:
+                return False
+            await asyncio.sleep(2)
+        return True
 
     async def _run(self, start, end):
         try:
@@ -298,10 +347,10 @@ class Z1Timelapse:
     async def _fetch(self, start, end):
         from homeassistant.util import dt as dt_util
 
-        from .client import VIDEOS_DIR, Md5Mismatch, Session
+        from .client import VIDEOS_DIR, Md5Mismatch, Session, TransferError
         hass = self.hub.hass
         await asyncio.sleep(SETTLE_S)
-        if not self._keep_going():
+        if not await self._quiet():
             _LOGGER.info("z1 timelapse skipped: machine busy or offline")
             return
         async with self.hub.net_lock, Session(self.hub.ip, self.hub.z1_allowed) as s:
@@ -320,15 +369,27 @@ class Z1Timelapse:
         try:
             files, t0 = [], time.monotonic()
             for i, (_ts, name, _size) in enumerate(segs):
-                buf = io.BytesIO()
-                try:
-                    async with self.hub.net_lock, Session(self.hub.ip, self.hub.z1_allowed) as s:
-                        await s.download(name, buf, self._keep_going)
-                except Md5Mismatch as err:
+                bad_md5 = None
+                for attempt in range(SEGMENT_TRIES):
+                    if not await self._quiet():
+                        raise TransferError("the machine did not stay idle")
+                    buf = io.BytesIO()
+                    try:
+                        async with self.hub.net_lock, Session(self.hub.ip, self.hub.z1_allowed) as s:
+                            await s.download(name, buf, self._keep_going)
+                        break
+                    except Md5Mismatch as err:
+                        bad_md5 = err                # judged below, from what arrived
+                        break
+                    except TransferError as err:
+                        if attempt == SEGMENT_TRIES - 1 or self._keep_going():
+                            raise                    # not an interruption, or the last try
+                        _LOGGER.info("z1 timelapse: %s gave way (%s), trying again", name, err)
+                if bad_md5:
                     data = buf.getvalue()
                     await hass.async_add_executor_job(_keep_debug, self.root, name, data)
                     _LOGGER.warning("z1 timelapse: %s; listed size %d, first bytes %s; copy kept in %s/debug",
-                                    err, _size, data[:16].hex(), self.root)
+                                    bad_md5, _size, data[:16].hex(), self.root)
                     if not (data[:4] == b"RIFF" and len(data) == _size):
                         continue
                 data = buf.getvalue()

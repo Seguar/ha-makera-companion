@@ -132,7 +132,8 @@ class Tier2Poller:
                 continue
             self.failures += 1
             if self.failures >= 2:
-                backoff = AIR_BACKOFF_S if self.hub.air else BACKOFF_S
+                # In a job the tool and Z readings matter: ask again after a minute, not ten.
+                backoff = AIR_BACKOFF_S if self.hub.air or t.job_active else BACKOFF_S
                 if self.hub.air:
                     self.hub.set_wire(None)      # e.g. a firmware update: find the wire again
                 _LOGGER.warning("Tier 2 status failed twice; backing off for %d s", backoff)

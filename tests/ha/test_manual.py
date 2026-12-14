@@ -89,7 +89,9 @@ async def test_manual_commands_exact_bytes(hass, machine):
                                        {"entity_id": "number.makera_z1p_spindle_speed", "value": 8000}, blocking=True)
         await press(hass, "spindle_on")
         await press(hass, "spindle_off")
-        assert machine.sent() == ["$J X1 F0.3", "$J Z-10 F0.6", "$J Y10 F0.6", "$H", "M496.1", "M3 S8000", "M5"]
+        # every command follows a live status read ('?') in the same connection
+        assert machine.sent() == ["?", "$J X1 F0.3", "?", "$J Z-10 F0.6", "?", "$J Y10 F0.6", "?", "$H",
+                                  "?", "M496.1", "?", "M3 S8000", "?", "M5"]
         assert hub.tracker.manual_until > time.time()
 
 
@@ -112,9 +114,10 @@ async def test_sd_list_and_start(hass, machine, operator):
             await press(hass, "sd_start")
         assert "contents unknown" in operator.check.attributes["options"]
         await operator.verify("T2")
-        assert machine.sent() == ["ls -s /sd/gcodes", "?"]
+        ls = "ls -s /sd/gcodes"              # the start checks that the file is on the card
+        assert machine.sent() == ["?", ls, "?", ls]
         await operator.call("button.press", entity_id="button.makera_z1p_sd_start")
-        assert machine.sent() == ["ls -s /sd/gcodes", "?", "?", "play /sd/gcodes/lg12-left.cnc"]
+        assert machine.sent() == ["?", ls, "?", ls, "?", ls, "play /sd/gcodes/lg12-left.cnc"]
         with pytest.raises(Exception):
             await hass.services.async_call("select", "select_option",
                                            {"entity_id": "select.makera_z1p_sd_file", "option": "../x.nc"},

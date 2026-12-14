@@ -106,6 +106,52 @@ class Rules(unittest.TestCase):
     def test_g28_then_down(self):
         self.refused("G28\nG0 Z5\n", "keep-out 'tool sensor'")
 
+    def test_m_codes_by_whole_number(self):
+        """0.4.4 compared M495.3 with a set of whole numbers: the dotted forms passed."""
+        for text in ("M495.3\n", "M496.1\n", "M490.2\n", "M370.1\n"):
+            self.refused(text, "moves the machine on its own")
+        for text in ("M98 P100\n", "M6.1\n", "M18\n", "M17\n"):
+            self.refused(text, "is not known to the motion guard")
+        run("M3 S12000\nM331.1\nM851 S60\nM400\nM5\nM852\nM30\n")        # as in real programs
+
+    def test_lines_the_guard_cannot_read(self):
+        """The firmware runs console lines from a file too; they must not be skipped."""
+        for text in ("$H\n", "goto X10 Y10\n", "buffer M495 X0Y0\n", "G0 Z5\nplay /sd/gcodes/x.nc\n"):
+            self.refused(text, "not a plain G-code line")
+        run("%\n(a comment)\n; another\nN10 G0 Z5\n%\n")
+
+    def test_a_bad_line_is_refused_at_once(self):
+        """The number pattern could split a run of digits many ways: a refused line with a dozen
+        whole numbers did not finish in two minutes."""
+        import time
+        t0 = time.perf_counter()
+        self.refused("G0 Z5\nG1 " + " ".join(f"X{12345 + n}" for n in range(40)) + " !\n", "not a plain G-code line")
+        self.assertLess(time.perf_counter() - t0, 1.0)
+        run("G0 Z5\nG0 X1. Y.5\nG1 X+2 Y+0.25 F300\n")
+
+    def test_axis_words_belong_to_the_code_before_them(self):
+        self.refused("G0 Z1\nM3 S10000 X5\n", "X on an M-code line")
+        self.refused("G0 Z1\nG0 X10 G1 Y20\n", "two motion commands on one line")
+        run("G0 Z1\nM3 S10000 G0 X10 Y10\nG1 X12 M400\n")           # the axes follow a G word
+
+    def test_arc_needs_a_centre(self):
+        self.refused("G0 Z1\nG0 X10 Y10\nG1 Z0.5 F100\nG2 X20 Y10\n", "an arc without I/J")
+        self.refused("G0 Z1\nG0 X10 Y10\nG1 Z0.5 F100\nG2 X20 Y10 I0 J0\n", "an arc with no radius")
+
+    def test_leveling_area_is_checked_before_a_tool_change(self):
+        """A file that starts with M6 leaves from the top: its first move never checked the area."""
+        with self.assertRaises(M.MotionError) as e:
+            run("T3M6\nG0 Z5\n", PARK, (56.0, 126.6, 120.0, 147.7))      # past the board's X 100
+        self.assertIn("the leveling area at MPos", str(e.exception))
+        self.assertIn("outside the board", str(e.exception))
+        model = M.Model({"safe_top_mz": -4.0, "obstacles": [
+            {"name": "clamp", "x0": WCO[0] + 60, "y0": WCO[1] + 130, "x1": WCO[0] + 70, "y1": WCO[1] + 140,
+             "top_mz": -50.0}]})
+        with self.assertRaises(M.MotionError) as e:
+            run("T3M6\nG0 Z5\n", PARK, AREA, model)
+        self.assertIn("the leveling area reaches obstacle 'clamp'", str(e.exception))
+        run("T3M6\nG0 Z5\n", PARK, (10.0, 10.0, 40.0, 40.0), model)
+
     def test_arcs(self):
         run("G0 Z1\nG0 X10 Y10\nG1 Z-0.03 F100\nG2 X10 Y10 I5 J0\n")                # full circle inside
         self.refused("G0 Z1\nG0 X2 Y10\nG1 Z-0.03 F100\nG2 X2 Y10 I-5 J0\n", "outside the board")

@@ -159,7 +159,7 @@ async def test_job_buttons(hass, machine):
         await hass.async_block_till_done()
         await asyncio.sleep(0.3)
         await hass.async_block_till_done()
-        assert machine.sent()[:3] == ["?", "suspend", "M5"]
+        assert machine.sent()[:4] == ["?", "suspend", "?", "M5"]     # the spindle is read again, then stopped
         assert hass.states.get("button.makera_z1p_resume").state != "unavailable"
         assert hass.states.get("button.makera_z1p_pause").state == "unavailable"
 

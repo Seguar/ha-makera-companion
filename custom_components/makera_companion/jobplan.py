@@ -6,6 +6,7 @@ sends one console line `buffer M495 X<xmin>Y<ymin>O0F0A<w>B<h>I<nx>J<ny>H<clear>
 endpoints (G0 ignored), with no extra margin. I and J default to the first of 3, 5, 9, 15 with
 span / count <= 30 mm; H defaults to 5 mm. Numbers use C++ default formatting (%g).
 """
+import math
 import re
 
 GRID_COUNTS = (3, 5, 9, 15)
@@ -26,10 +27,35 @@ def _strip(line):
     return re.split(r"[;(]", line, maxsplit=1)[0]
 
 
+def _arc_box(x0, y0, x1, y1, i, j, clockwise):
+    """Corners of the box around an arc from (x0, y0) to (x1, y1) with its centre at
+    (x0 + i, y0 + j): the endpoints and every quadrant point the arc passes. A full circle
+    (the end on the start) gives the whole circle."""
+    cx, cy = x0 + i, y0 + j
+    r = math.hypot(i, j)
+    pts = [(x0, y0), (x1, y1)]
+    if r <= 0:
+        return pts
+    a0 = math.atan2(y0 - cy, x0 - cx)
+    a1 = math.atan2(y1 - cy, x1 - cx)
+    sweep = (a0 - a1) if clockwise else (a1 - a0)
+    sweep %= 2 * math.pi
+    if sweep < 1e-9:
+        sweep = 2 * math.pi                         # full circle
+    for k in range(4):
+        q = k * math.pi / 2
+        along = ((a0 - q) if clockwise else (q - a0)) % (2 * math.pi)
+        if along <= sweep + 1e-9:
+            pts.append((cx + r * math.cos(q), cy + r * math.sin(q)))
+    return pts
+
+
 def bounds(gcode: str):
-    """(xmin, ymin, xmax, ymax) over both endpoints of every G1/G2/G3 move. Refuses relative
-    moves (G91) and inches (G20), which Studio's simple reader would also get wrong."""
-    x = y = None
+    """(xmin, ymin, xmax, ymax) over every feed move: both endpoints of a G1, the box around a
+    G2/G3 arc given with I/J (also a full circle), and the X/Y of a feed in Z alone (a drill
+    plunge). Refuses relative moves (G91) and inches (G20), which Studio's simple reader would
+    also get wrong."""
+    x = y = z = None
     motion = None
     box = [None, None, None, None]
 
@@ -45,7 +71,9 @@ def bounds(gcode: str):
         words = _WORD.findall(_strip(raw).upper())
         if not words:
             continue
-        nx, ny = x, y
+        nx, ny, nz = x, y, z
+        i = j = None
+        has_z = False
         special = False                 # G10/G28/G30/G53/G92 X.. Y..: not a cut, not a new position
         for letter, value in words:
             if letter == "G":
@@ -62,20 +90,32 @@ def bounds(gcode: str):
                 nx = float(value)
             elif letter == "Y":
                 ny = float(value)
+            elif letter == "Z":
+                nz, has_z = float(value), True
+            elif letter == "I":
+                i = float(value)
+            elif letter == "J":
+                j = float(value)
         if special:
             if any(letter == "G" and float(v) in (28, 30, 53) for letter, v in words):
                 x = y = None            # moved somewhere outside the work frame
             continue
         moved = (nx, ny) != (x, y)
-        if moved and motion in (1, 2, 3):
+        arc = motion in (2, 3) and (i is not None or j is not None) and x is not None and y is not None
+        if arc and nx is not None and ny is not None:
+            for px, py in _arc_box(x, y, nx, ny, i or 0.0, j or 0.0, motion == 2):
+                add(px, py)
+        elif moved and motion in (1, 2, 3):
             add(x, y)
             add(nx, ny)
-        x, y = nx, ny
+        elif motion == 1 and has_z and (z is None or nz < z):
+            add(x, y)                   # a plunge: the tool cuts here (a feed move up does not)
+        x, y, z = nx, ny, nz
     if None in box:
-        raise PlanError("no cutting moves (G1/G2/G3 with X/Y) in the file")
+        raise PlanError("no cutting moves (G1/G2/G3) in the file")
     if any(abs(v) > LIMIT_MM for v in box):
         raise PlanError("coordinates out of range")
-    return tuple(box)
+    return tuple(round(v, 4) for v in box)
 
 
 def grid_count(span: float) -> int:
@@ -88,8 +128,9 @@ def grid_count(span: float) -> int:
 
 
 def _g(v: float) -> str:
-    s = f"{v:g}"
-    return "0" if s == "-0" else s
+    """Up to 4 decimals, never an exponent (the command check accepts plain numbers only)."""
+    s = f"{v:.4f}".rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
 
 
 def m495_line(box, nx=None, ny=None, clearance=DEFAULT_CLEARANCE_MM, buffered=True) -> str:

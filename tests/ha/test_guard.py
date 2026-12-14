@@ -105,6 +105,24 @@ async def test_safe_lower(hass, machine, tmp_path, model_file):
             await svc(hass, "safe_lower", z=-5)
 
 
+async def test_a_standing_tool_is_not_lowered_into_the_board(hass, machine, tmp_path, model_file):
+    """Below work Z0 a tool that does not turn is pushed into the board, by a jog as by safe_lower."""
+    at(machine, WCO[0] + 50, WCO[1] + 75, ZOFF + 0.5)                       # over the board, work Z 0.5
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        entry, hub = await _idle(hass, machine, tmp_path)
+        with pytest.raises(HomeAssistantError, match="the spindle is not turning"):
+            await svc(hass, "safe_lower", z=-0.2)
+        with pytest.raises(HomeAssistantError, match="the spindle is not turning"):
+            await hass.services.async_call("button", "press", {"entity_id": "button.makera_z1p_jog_z_minus"},
+                                           blocking=True)                   # 1 mm down: to work Z -0.5
+        assert machine.lines == []
+        await svc(hass, "safe_lower", z=0)                                  # to the surface: allowed
+        machine.lines.clear()
+        machine.spindle = "12000,12000"                                     # a manual plunge cut
+        await svc(hass, "safe_lower", z=-0.2)
+        assert machine.lines == ["G90 G54 G1 Z-0.2000 F50"]
+
+
 async def test_start_job_checks_the_program(hass, machine, tmp_path, model_file):
     park(machine)
     with patch.object(CL, "CONTROL_PORT", machine.port):
@@ -249,6 +267,7 @@ async def test_start_job_force_motion_and_unknown_file(hass, machine, tmp_path, 
         hub.monitor.cache_dir = str(tmp_path / "gcode")
         with pytest.raises(HomeAssistantError, match="needs the file's G-code"):
             await call(hass, "start_job", name="other.cnc", leveling=False)
+        machine.files["/sd/gcodes/other.cnc"] = b"G1 X1\n"            # on the card, never seen by HA
         with pytest.raises(HomeAssistantError, match="physical tool check"):
             await call(hass, "start_job", name="other.cnc", leveling=False, force_motion=True)
         await operator.verify("T2")

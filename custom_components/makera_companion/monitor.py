@@ -463,6 +463,13 @@ class Monitor:
         except OSError:
             return None
 
+    def drop_cached(self, name):
+        """Executor: the cached copy no longer matches the SD card."""
+        try:
+            os.remove(self._path(name))
+        except OSError:
+            pass
+
     def _save(self, name, data):
         os.makedirs(self.cache_dir, 0o755, True)
         with open(self._path(name), "wb") as f:

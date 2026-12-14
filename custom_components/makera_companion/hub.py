@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from homeassistant.components import persistent_notification
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -15,8 +16,8 @@ from homeassistant.helpers.storage import Store
 
 from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MAP_GATE, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
                     CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, SIGNAL_EVENT,
-                    SIGNAL_UPDATE, STORAGE_VERSION)
-from .jobs import Tracker
+                    SIGNAL_UPDATE, STORAGE_VERSION, media_root)
+from .jobs import BUSY, QUIET, Tracker
 from .zlog import ZLog
 from .protocol import CONTROL_PORT, UDP_PORT, family, parse_beacon
 from .controls import Controls
@@ -87,17 +88,17 @@ class MakeraHub:
         if not opts[CONF_TIMELAPSE]:
             self.timelapse = None
         elif self.timelapse_source == "camera":
-            self.timelapse = (Timelapse(self, max(5.0, float(opts[CONF_TIMELAPSE_S])))
+            self.timelapse = (Timelapse(self, max(5.0, float(opts[CONF_TIMELAPSE_S])), media_root(hass))
                               if self.camera_enabled else None)
         else:
-            self.timelapse = Z1Timelapse(self)
+            self.timelapse = Z1Timelapse(self, media_root(hass))
         self.last_timelapse = None
         self.controls = Controls(self) if self.controls_enabled else None
         if self.controls:
             self.controls.lock = self.net_lock
         self.manual = Manual(self, self.controls) if self.controls and opts[CONF_MANUAL] else None
         self.jobinfo = JobInfo(self) if self.controls else None
-        self.heightmap = HeightMap(self) if self.controls else None
+        self.heightmap = HeightMap(self, media_root(hass)) if self.controls else None
         self.monitor = Monitor(self, hass.config.path(DOMAIN, "gcode")) if self.controls else None
         self.camera_feed = None
         self.tier2_enabled = bool(opts[CONF_TIER2])
@@ -113,6 +114,7 @@ class MakeraHub:
         self._transport = None
         self.ready = False
         self.stopped = False
+        self.loaded = False           # the stored state was read: only then may it be written
         self._last_checkpoint = time.time()
         self._unsub = []
         self._last_key = None
@@ -141,7 +143,7 @@ class MakeraHub:
         if saved and self.jobinfo:
             self.jobinfo.restore(saved.get("jobinfo"))
         if saved and self.manual:
-            self.manual.restore(saved.get("plans"))
+            self.manual.restore(saved.get("plans"), saved.get("sd"))
             self.manual.guard.restore(saved.get("board"))
         if self.manual:
             await self.manual.guard.refresh()          # the sensor shows on/off from the start
@@ -154,6 +156,7 @@ class MakeraHub:
                 self.tracker.restore(saved["tracker"], time.time(), saved["saved_at"])
             except (KeyError, TypeError, ValueError) as err:
                 _LOGGER.warning("ignoring stored state: %s", err)
+        self.loaded = True
 
     async def async_listen(self):
         """Bind the beacon socket. Beacons are ignored until async_start (entities ready)."""
@@ -170,6 +173,7 @@ class MakeraHub:
     async def async_start(self):
         self.ready = True
         self._unsub.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=1)))
+        self._unsub.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_ha_stop))
         if self.tier2:
             self.tier2.start()
         if self.controls:
@@ -209,13 +213,33 @@ class MakeraHub:
         if self._transport:
             self._transport.close()
             self._transport = None
-        await self.store.async_save(self._store_data())
+        if self.loaded:               # a setup that failed before the read must not save defaults over it
+            await self.store.async_save(self._store_data())
+
+    async def _on_ha_stop(self, _event):
+        """Home Assistant shuts down without unloading the entry: keep the counters."""
+        if self.loaded and not self.stopped:
+            await self.store.async_save(self._store_data())
+
+    def estop_allowed(self):
+        """The emergency stop: the option and the machine's address, not a fresh beacon."""
+        return (not self.stopped and self.controls is not None and bool(self.ip)
+                and bool(self.entry.options.get(CONF_CONTROLS, DEFAULTS[CONF_CONTROLS]))
+                and self.port == CONTROL_PORT)
+
+    def _yield_to_estop(self):
+        return bool(self.controls) and time.time() < self.controls.estop_until
 
     def controls_allowed(self):
         """Checked right before every control connection and write."""
-        return (not self.stopped and self.controls is not None and bool(self.ip)
-                and bool(self.entry.options.get(CONF_CONTROLS, DEFAULTS[CONF_CONTROLS]))
-                and self.port == CONTROL_PORT and self.tracker.online(time.time()))
+        return (self.estop_allowed() and self.tracker.online(time.time())
+                and not self._yield_to_estop())
+
+    @callback
+    def report(self, key, message):
+        """A problem the user must see: a persistent notification, replaced under the same key."""
+        persistent_notification.async_create(self.hass, message, title=self.name,
+                                             notification_id=f"{DOMAIN}_{self.name}_{key}")
 
     @callback
     def timelapse_ready(self, path, frames, video_s, started):
@@ -284,7 +308,8 @@ class MakeraHub:
         """Z1 timelapse download: checked before every connection and every block."""
         return (not self.stopped and isinstance(self.timelapse, Z1Timelapse) and bool(self.ip)
                 and bool(self.entry.options.get(CONF_TIMELAPSE, DEFAULTS[CONF_TIMELAPSE]))
-                and self.port == CONTROL_PORT and self.tracker.online(time.time()))
+                and self.port == CONTROL_PORT and self.tracker.online(time.time())
+                and not self._yield_to_estop())
 
     def tier2_allowed(self):
         """Checked right before every connection and write."""
@@ -293,7 +318,8 @@ class MakeraHub:
                     and time.time() - self.last_beacon < self.tracker.offline_s)
         return (not self.stopped and self.tier2 is not None
                 and bool(self.entry.options.get(CONF_TIER2, DEFAULTS[CONF_TIER2]))
-                and self.port == CONTROL_PORT and self.tracker.online(time.time()))
+                and self.port == CONTROL_PORT and self.tracker.online(time.time())
+                and not self._yield_to_estop())
 
     # --------------------------------------------------------------- inputs
     @callback
@@ -321,6 +347,9 @@ class MakeraHub:
             if state == "Alarm":
                 self.manual.cancel_start()
                 self.manual.guard.finish()
+                self.manual.program_over()
+        if self.manual:
+            self.manual.on_beacon(prev, state, now)
         if not self.tracker.online(now):
             if self.manual:
                 self.manual.disconnected()
@@ -348,6 +377,8 @@ class MakeraHub:
                     self.controls.alarm = None
             if state == "Pause" and self.controls and self.controls.pause_pending_until:
                 self.hass.async_create_task(self.controls.on_paused())
+            if prev == "Pause" and self.controls:
+                self.controls.pause_over()
             if prev in ("Run", "Pause", "Tool", "Alarm") or state in ("Run", "Pause", "Tool", "Alarm") or self.manual:
                 self._push(now, force=True)       # button availability follows the state
         self._emit(events)
@@ -372,9 +403,12 @@ class MakeraHub:
             self.status = None
             self._push(now, force=True)
         self._push(now)
+        # The job in progress and the run hours must survive a restart. While nothing runs,
+        # every change is saved where it happens (save_soon) and nothing is rewritten here.
         if now - self._last_checkpoint >= CHECKPOINT_S:
             self._last_checkpoint = now
-            self.hass.async_create_task(self.store.async_save(self._store_data()), eager_start=False)
+            if self.tracker.job_active or self.tracker.state in BUSY:
+                self.hass.async_create_task(self.store.async_save(self._store_data()), eager_start=False)
 
     @callback
     def set_status(self, parsed):
@@ -415,7 +449,8 @@ class MakeraHub:
             persistent_notification.async_create(
                 self.hass, f"{flag['board']} T{flag['tool']} {flag['kind']} changed by "
                 f"{flag['delta_mm']:+.4f} mm (limit {flag['limit_mm']} mm).",
-                title=f"{self.name} Z drift")
+                title=f"{self.name} Z drift",
+                notification_id=f"{DOMAIN}_{self.name}_z_drift_{flag['kind']}_T{flag['tool']}")
         if (any(f["scope"] == "job" for f in row["flags"]) and self.map_gate_enabled()
                 and self.tracker.job_active):
             self.hass.async_create_task(self._hold_z(self.tracker.job_start))
@@ -442,6 +477,7 @@ class MakeraHub:
                                 "hold_spindle_off": self.controls.hold_spindle_off}
         if self.manual:
             data["plans"] = self.manual.snapshot()
+            data["sd"] = self.manual.sd_snapshot()
             data["board"] = self.manual.guard.snapshot()
         return data
 

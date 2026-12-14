@@ -12,14 +12,15 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .const import DOMAIN
+from .const import DOMAIN, media_root
 from .jobs import RESTART_S
 from .motion import (Board, CutRun, Cuts, Model, MotionError, Sim, top_line, xy_line, z_feed_line, z_rapid_line)
 
 _LOGGER = logging.getLogger(__name__)
 MODEL_FILE = "machine.json"
 SIZE_LIMIT = 400.0
-PICTURE_DIR = "/media/makera_companion/motion"
+PICTURE_DIR = None             # default: <media folder>/makera_companion/motion
+Z0_EPS = 0.01                  # mm below work Z0 that still counts as "at the surface"
 PICTURES_KEPT = 30
 
 
@@ -156,12 +157,13 @@ class Guard:
         except Exception:                                  # noqa: BLE001 - a picture must not block a check
             _LOGGER.exception("motion check picture for %s failed", action)
             return None, None
-        path = os.path.join(PICTURE_DIR, time.strftime("%Y%m%d-%H%M%S") + ".png")
+        folder = PICTURE_DIR or os.path.join(media_root(self.hub.hass), "motion")
+        path = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S") + ".png")
         try:
-            os.makedirs(PICTURE_DIR, 0o755, True)
-            old = sorted(n for n in os.listdir(PICTURE_DIR) if n.endswith(".png"))
+            os.makedirs(folder, 0o755, True)
+            old = sorted(n for n in os.listdir(folder) if n.endswith(".png"))
             for n in old[:-(PICTURES_KEPT - 1)]:
-                os.remove(os.path.join(PICTURE_DIR, n))
+                os.remove(os.path.join(folder, n))
             with open(path, "wb") as f:
                 f.write(png)
         except OSError as e:
@@ -218,6 +220,17 @@ class Guard:
         sim.trace = []
         kw = {"X": {"x": target[0]}, "Y": {"y": target[1]}, "Z": {"z": target[2]}}[axis]
         sim.move(1, machine=True, **kw)
+        if axis == "Z" and sign < 0:
+            self._standing_tool(sim, status)
+
+    @staticmethod
+    def _standing_tool(sim, status):
+        """After a checked move down: a tool that does not turn must not go into the board."""
+        z = sim.pos.z
+        if (z is not None and not sim.pos.top and z < -Z0_EPS and not (status.get("spindle_rpm") or 0) > 0
+                and sim.board.contains(*sim.pos.point())):
+            raise sim._err(f"work Z {z:.3f} is below Z0 and the spindle is not turning: a standing tool "
+                           "would be pushed into the board", None, None)
 
     # ---------------------------------------------------------------- set_board
     async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False):
@@ -293,6 +306,7 @@ class Guard:
             if target >= now:
                 raise MotionError(f"work Z {target:.3f} is not below the current {now:.3f}")
             sim.move(1, z=target)
+            self._standing_tool(sim, st)
             line = z_feed_line(target, feed)
             await s.console(line)
             res.update(work_z=round(target, 4), line=line)

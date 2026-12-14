@@ -68,6 +68,7 @@ class Program:
     immediate: int | None = None
     initial_spin: int | None = None
     probe_spin: int | None = None
+    size: int | None = None          # bytes of the cached copy (compared with the SD card's listing)
 
     @classmethod
     def read(cls, monitor, name):
@@ -77,7 +78,7 @@ class Program:
         text = data.decode("utf-8", "replace")
         changes = tool_changes(text)
         return cls(text, sha256(data).digest(), parse_tools(text),
-                   changes[0][1] if changes else None, *tool_path(text))
+                   changes[0][1] if changes else None, *tool_path(text), size=len(data))
 
     def before_start(self, active, level, uploaded):
         """The tool that can be used silently, or None for a firmware prompt first."""

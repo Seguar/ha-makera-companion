@@ -19,14 +19,21 @@ from test_manual import setup
 GCODE = "G21 G90\nG0 X0 Y0 Z5\nG1 Z-0.1 F100\nG1 X10 Y20\nG2 X110 Y170 I50 J75\nG0 X200 Y200\nM30\n"
 
 
+AREA = (-30.1388, 0.0, 110.0, 185.1388)          # GCODE's cutting area, the arc's swing included
+LEVEL = "buffer M495 X-30.1388Y0O0F0A140.1388B185.1388I5J9H5"
+STAMP = "20261214120000"
+
+
 class UploadMachine(FakeMachine):
     def __init__(self):
         super().__init__()
         self.files, self.functions = {}, 1
+        self.stamps = {}                          # path -> the time the SD card lists, if not STAMP
         self.lines = []                           # A2 console lines
         self.playing, self.abort_works = True, True
         self.pos = ""                             # '|MPos:..|WPos:..' for the motion guard tests
         self.tool = "2,-9.989,2"                  # T: active, offset, target
+        self.spindle = "0,0"                      # S: measured, commanded rpm
 
     async def handle(self, reader, writer):
         r, up = P.FrameReader(), None
@@ -36,17 +43,23 @@ class UploadMachine(FakeMachine):
                 for t, d in r.feed(chunk):
                     self.received.append((t, d))
                     if (t, d) == (0xA1, b"?"):
-                        line = (f"<{self.state}|F:0.0,0.0,100.0|S:0,0,100.0,1,38.0,25.0,0,1,0,0"
+                        line = (f"<{self.state}|F:0.0,0.0,100.0|S:{self.spindle},100.0,1,38.0,25.0,0,1,0,0"
                                 f"{self.pos}|T:{self.tool}|C:4,{self.functions},0,1>\n")
                         writer.write(frame(0x81, line.encode()))
                     elif t == 0xA2:
-                        self.lines.append(d.decode())
+                        if not d.startswith(b"ls "):          # a listing changes nothing: kept out of lines
+                            self.lines.append(d.decode())
                         if d == b"abort" and self.abort_works:
                             self.playing = False
                         elif d == b"progress":
                             text = (b"Not currently playing\r\n" if not self.playing else
                                     b"file: /sd/gcodes/board.cnc, 40 % complete, elapsed time: 00:01:00")
                             writer.write(frame(0x90, text))
+                        elif d == b"ls -s /sd/gcodes":
+                            for path, data in self.files.items():
+                                line = f"{path.rsplit('/', 1)[1]} {len(data)} {self.stamps.get(path, STAMP)}"
+                                writer.write(frame(0x83, line.encode()))
+                            writer.write(frame(0x84, b"Load directory finished."))
                     elif t == 0xB0:
                         up = {"path": d.decode().split(" ", 1)[1], "blocks": {}}
                     elif t == 0xB1:
@@ -72,6 +85,9 @@ class UploadMachine(FakeMachine):
             pass
         writer.close()
 
+    def sent(self):                               # a listing changes nothing: not a command
+        return [c for c in super().sent() if not c.startswith("ls ")]
+
 
 @pytest.fixture
 async def machine(socket_enabled):
@@ -84,12 +100,22 @@ async def machine(socket_enabled):
 
 def test_plan_matches_studio():
     assert J.m495_line((10, 20, 110, 170)) == "buffer M495 X10Y20O0F0A100B150I5J5H5\n"
-    assert J.bounds(GCODE) == (0.0, 0.0, 110.0, 170.0)            # G0 to 200,200 is not a cut
+    # G0 to 200,200 is not a cut; the arc swings out to X -30.1 and Y 185.1 on its way (0.4.5:
+    # the area is where the tool cuts, not only where its moves end)
+    assert J.bounds(GCODE) == AREA
     assert J.m495_line((2.5, 2.5, 97.0, 147.0)) == "buffer M495 X2.5Y2.5O0F0A94.5B144.5I5J5H5\n"
     assert J.m495_line((0, 0, 20, 300)) == "buffer M495 X0Y0O0F0A20B300I3J15H5\n"
     assert J.m495_line((0, 0, 20, 30), 4, 6, 2.5) == "buffer M495 X0Y0O0F0A20B30I4J6H2.5\n"
     assert J.origin_line() == "G10L20P0 X0.0000 Y0.0000"
     assert J.bounds("G0X0Y0\nG1X10Y5\nG28X0Y0\nG0X1Y1\nG1X2Y2\nG10L20P0X50Y50\nG92X99Y99") == (0, 0, 10, 5)
+    # 0.4.4 found "no cutting moves" in a drill file and in a file of full circles
+    assert J.bounds("G0 X10 Y10\nG1 Z-1.8 F100\nG0 Z5\nG0 X20 Y15\nG1 Z-1.8\nG0 Z5\nG0 X90 Y90") == (10, 10, 20, 15)
+    assert J.bounds("G0 X10 Y0\nG1 Z-0.1\nG2 X10 Y0 I-10 J0") == (-10, -10, 10, 10)
+    # a feed move up, away from the work, is not a cut
+    assert J.bounds("G0 X10 Y10\nG1 Z-1\nG1 X20 Y20\nG0 Z5\nG0 X200 Y200\nG1 Z10 F500") == (10, 10, 20, 20)
+    assert J.bounds("G0 X10 Y0\nG1 Z-0.1\nG3 X0 Y10 I-10 J0") == (0, 0, 10, 10)          # a quarter
+    assert J.bounds("G0 X10 Y0\nG1 Z-0.1\nG2 X0 Y10 I-10 J0") == (-10, -10, 10, 10)      # the long way round
+    assert J.m495_line((0.00001, 0, 20, 30)) == "buffer M495 X0Y0O0F0A20B30I3J3H5\n"      # never an exponent
     for bad in ("G91\nG1X1Y1", "G20\nG1X1Y1", "G0X1Y1\nM30", "G1X0Y0\nG1X5000Y1"):
         with pytest.raises(J.PlanError):
             J.bounds(bad)
@@ -119,13 +145,13 @@ async def test_upload_and_start_with_leveling(hass, machine, tmp_path, size):
         entry, hub = await _idle(hass, machine, tmp_path)
         res = await call(hass, "upload_file", path=str(tmp_path / "board.cnc"))
         assert {**res, "area": list(res["area"])} == {"name": "board.cnc", "bytes": len(data),
-                                                      "area": [0.0, 0.0, 110.0, 170.0], "tools": []}
+                                                      "area": list(AREA), "tools": []}
         assert machine.files == {"/sd/gcodes/board.cnc": data}
         assert hub.manual.selected == "board.cnc"
         await call(hass, "set_work_origin", x=1.5)
         res = await call(hass, "start_job", name="board.cnc")
-        assert res["leveling"] == "buffer M495 X0Y0O0F0A110B170I5J9H5"
-        assert machine.lines == ["G10L20P0 X1.5000 Y0.0000", "buffer M495 X0Y0O0F0A110B170I5J9H5\n",
+        assert res["leveling"] == LEVEL
+        assert machine.lines == ["G10L20P0 X1.5000 Y0.0000", LEVEL + "\n",
                                  "play /sd/gcodes/board.cnc"]
 
 
@@ -145,6 +171,9 @@ async def test_refusals(hass, machine, tmp_path, operator):
         with pytest.raises(HomeAssistantError, match="not waiting"):
             await call(hass, "confirm_tool_change")
         assert machine.received == []
+        with pytest.raises(HomeAssistantError, match="not on the machine's SD card"):
+            await call(hass, "start_job", name="other.cnc", leveling=False)
+        machine.files["/sd/gcodes/other.cnc"] = b"G1 X1\n"          # e.g. sent from Makera Studio
         with pytest.raises(HomeAssistantError, match="physical tool check"):
             await call(hass, "start_job", name="other.cnc", leveling=False)
         assert machine.lines == []
@@ -232,14 +261,14 @@ async def test_cutting_area_survives_a_restart(hass, machine, tmp_path):
             assert await hass.config_entries.async_reload(entry.entry_id)
             await hass.async_block_till_done()
         hub = entry.runtime_data
-        assert hub.manual.plans == {"board.cnc": (0.0, 0.0, 110.0, 170.0)}
+        assert hub.manual.plans == {"board.cnc": AREA}
         hub.manual.restore({"x.cnc": [0, 0, 5000, 1], "../y.cnc": [0, 0, 1, 1], "z.cnc": [5, 0, 1, 1], "w.cnc": "no"})
         assert list(hub.manual.plans) == ["board.cnc"]
         beacons(hub, "Idle", 2, time.time())
         await hass.async_block_till_done()
         machine.lines.clear()
         res = await call(hass, "start_job", name="board.cnc")
-        assert res["leveling"] == "buffer M495 X0Y0O0F0A110B170I5J9H5"
+        assert res["leveling"] == LEVEL
 
 
 async def test_upload_from_content(hass, machine, tmp_path):
@@ -247,7 +276,7 @@ async def test_upload_from_content(hass, machine, tmp_path):
         entry, hub = await _idle(hass, machine, tmp_path)
         hub.monitor.cache_dir = str(tmp_path / "gcode")
         res = await call(hass, "upload_file", content=GCODE, name="agent.cnc")
-        assert res["bytes"] == len(GCODE.encode()) and tuple(res["area"]) == (0.0, 0.0, 110.0, 170.0)
+        assert res["bytes"] == len(GCODE.encode()) and tuple(res["area"]) == AREA
         assert machine.files == {"/sd/gcodes/agent.cnc": GCODE.encode()}
         assert hub.monitor.tools == {} and hub.monitor.size is None    # kept, loaded when it plays
         assert await hass.async_add_executor_job(hub.monitor._read_cached, "agent.cnc") == GCODE.encode()

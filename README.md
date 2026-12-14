@@ -56,17 +56,24 @@ integration does not load new code.
 ## What it sends to the machine
 
 Nothing, unless you turn options on. Every command comes from a fixed list in
-[`client.py`](custom_components/makera_companion/client.py); numbers are range-checked, file
-names must come from the machine's own file list, and there is no way to send free-form G-code.
+[`client.py`](custom_components/makera_companion/client.py); numbers are range-checked, a
+file is started only if the machine's SD card lists it in that same connection, and there is
+no way to send free-form G-code.
+
+The broadcast only decides which buttons are offered. Every command that depends on the
+machine's state first reads the live status (`?`) in its own connection and is sent only if the
+machine is in the state the command needs there (Resume: Pause; jog, home, park, spindle on,
+work origin, upload, start: Idle; tool confirmation: Tool). Otherwise the error says what the
+machine reports and that nothing was sent.
 
 | Option | What it does on the machine |
 |---|---|
 | — (always) | Listens to the UDP broadcast only. On a Carvera Air (experimental) also the status query `?`, always, since its broadcast has no state: a plain `?` first and, only if no line comes back, the `?` frame; then only the one that answered. |
 | Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
 | Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
-| Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. For the monitor, downloads the job's file (`download /sd/gcodes/<file>`) only while the machine waits at a tool prompt, never while it cuts (the Wi-Fi module streams the running file to the controller), and not at all when the file was uploaded through HA. |
+| Controls | Pause (`suspend`, then `M5` once paused; `M5` is tried three times, only while the machine still reports Pause, and a failure is a persistent notification), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused; the spindle is started only if it turned when the pause was asked for, so not with the probe fitted or a tool being measured), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. It is offered whenever the machine's address is known, also when the broadcast has stopped, goes out on its own connection while every other connection of the integration stands back, and is refused only while a broadcast of the last 5 s reports Alarm (a second stop would replace the halt reason). Pause and Stop also work in the first seconds of a program started from HA, before it counts as a job. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. For the monitor, downloads the job's file (`download /sd/gcodes/<file>`) only while the machine waits at a tool prompt, never while it cuts (the Wi-Fi module streams the running file to the controller), and not at all when the file was uploaded through HA. |
 | Height-map gate | With Controls: `suspend` once, when the map probed in the running job is noise (see below), and only while the machine waits at the tool prompt after the probing, never while it runs. Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
-| Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. Services (below): file upload to `/sd/gcodes` (the Wi-Fi module's transfer, as Makera Studio), work origin `G10L20P0 X.. Y..`, `buffer M495 …` (Studio's Z probe + leveling line) before `play`, and `M490.2` (tool change done) only while the machine waits in Tool on a manual tool changer. Unlock `$X` clears an Alarm (nothing moves; home before the next job), only while the machine is in Alarm and only for halt reasons that need no reset or power cycle: hard limit, motor errors, spindle stall, SD error and spindle alarm are refused. |
+| Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. Spindle off (`M5`) is never sent into a playing program (the tool would feed on with a standing spindle): there it is refused, use Pause or Stop. Services (below): file upload to `/sd/gcodes` (the Wi-Fi module's transfer, as Makera Studio), work origin `G10L20P0 X.. Y..`, `buffer M495 …` (Studio's Z probe + leveling line) before `play`, and `M490.2` (tool change done) only while the machine waits in Tool on a manual tool changer. Unlock `$X` clears an Alarm (nothing moves; home before the next job), only while the machine is in Alarm and only for halt reasons that need no reset or power cycle: hard limit, motor errors, spindle stall, SD error and spindle alarm are refused. |
 | Operator tool check (advanced) | On by default. With Manual control enabled, ask for inspection before silent starts and manual tool acceptance. Switching it off permits immediate action on the first request. |
 | Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
 
@@ -109,18 +116,28 @@ Notes:
   (`path` in an allowed folder such as `/media`, optional `name`, or `content` with the G-code
   text and a `name`; returns the file's cutting area and its tool changes in order), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
   `start_job` (`name`, `leveling` default on, optional `points_x`/`points_y`, `clearance`, `force`) and
-  `confirm_tool_change`. Leveling covers the extent of the file's G1/G2/G3 moves with Studio's
+  `confirm_tool_change`. Leveling covers the extent of the file's cutting moves (G1, the full
+  swing of G2/G3 arcs, and the X/Y of plunges in a drill file) with Studio's
   defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
   must have been uploaded with `upload_file` (the area is remembered across restarts; the machine cannot send a file back). Files using G91 or inches are refused. The
   controller can skip a change when it already reports the requested tool, including T0.
+  `start_job` reads the SD card's file list first: a file that is not there is refused, and so
+  is one whose size or time is not that of the upload (for example sent again from Makera
+  Studio under the same name). HA then drops its copy and the area, and the file has to be
+  uploaded through HA again. An upload that fails part-way drops them too.
 - **Motion guard** (manual control; on when `/config/makera_companion/machine.json` exists):
   `start_job` and the jog buttons are first walked through a simulator, starting from the
   machine's real position (a `?` read in the same connection), and refused when a move could
   hit something. By default, below the machine's top, the head may only move or descend over the board
   outline; everything outside it counts as tall (fences, screws, the tool sensor). Also refused:
   a `G0` X/Y move below `travel_min_work_z`, a `G0` ending below `rapid_min_work_z` over the
-  board, anything below `-max_depth_mm`, and motion the guard does not model (`G38.x`, `G91`,
-  `G92`, `G10`, `G20`, `M49x` in a file). It models the firmware's own moves:
+  board, anything below `-max_depth_mm`, a Z jog or `safe_lower` that ends below work Z0 over
+  the board while the spindle does not turn, a leveling area that leaves the board or reaches
+  an obstacle, and anything the guard does not model: `G38.x`, `G91`, `G92`, `G10`, `G20`,
+  `M37x` and `M49x` (also dotted, as `M495.3`), every M-code outside a short list of known ones
+  (`M2`, `M3`, `M5`, `M6`, `M7`–`M9`, `M30`, `M331`/`M332`, `M400`, `M600`, `M80x`/`M81x`/`M82x`/`M85x`),
+  lines that are not plain G-code (`$H`, `goto …`), X/Y/Z after an M-code on one line, two
+  motion words on one line and arcs without I/J. It models the firmware's own moves:
   - `M6` to another tool comes back over the same X/Y at the clearance Z; `M6` to the active
     tool does nothing;
   - after leveling the head is over the leveling area;
@@ -173,7 +190,9 @@ Notes:
   height because the work offset can change after probing or a tool change.
 
   Both views share one PNG for notifications. Each picture is also saved in `/media/makera_companion/motion`
-  (the last 30); the event's `picture` attribute is its path, for a notification.
+  (the last 30; where the local media folder is not `/media`, in `makera_companion/motion`
+  under that folder, as are the height maps and timelapses); the event's `picture` attribute
+  is its path, for a notification.
 
   ![Motion check: demo.cnc started from the park position without leveling, refused at its first G0 Z5 over the tool sensor](docs/images/motion_check_refused.png)
   ![Motion check: demo.cnc with leveling, passed](docs/images/motion_check_passed.png)
@@ -293,7 +312,7 @@ Notes:
 | `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map, motion_refused, z_drift |
 | `camera.makera_z1p_camera` | camera option |
 | `camera.makera_z1p_job_view` | camera + controls options |
-| `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine is online and not in Alarm) |
+| `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine's address is known and no fresh broadcast reports Alarm) |
 | `light.makera_z1p_work_light`; `fan.makera_z1p_spindle_fan` / `_control_box_fan` / `_external_output` | controls |
 | `switch.makera_z1p_collector_auto` (external output follows the spindle) / `_auto_air` / `_auto_bed_clean` | controls |
 | `sensor.makera_z1p_job_file`, `_tool_wanted`, `_tool_current`, `_tool_plan`, `_height_map_range`, `_motion_guard` (with manual control); `image.makera_z1p_height_map`, `image.makera_z1p_monitor`, `image.makera_z1p_motion_check` (with manual control) | controls |
@@ -454,7 +473,9 @@ is a dashboard card.
 - **No machine found:** Home Assistant must receive UDP broadcasts on port 3333 from the
   machine. In Docker, use host networking. Different VLANs or Wi-Fi client isolation block it.
 - **Controls unavailable:** they need the machine online (a broadcast within the last minute)
-  and, for pause/resume/stop, a running or paused job.
+  and, for pause/resume/stop, a running or paused job. The emergency stop stays available.
+- **"The machine reports … now, not …. Nothing was sent":** the live status did not agree with
+  the last broadcast (the state changed a moment ago). Look at the machine and try again.
 - **Timelapse missing:** ffmpeg must be available to Home Assistant (it is on Home Assistant OS),
   and `/media` must be in `allowlist_external_dirs` to send files to Telegram.
 - Debug log: add `custom_components.makera_companion: debug` under `logger:`.

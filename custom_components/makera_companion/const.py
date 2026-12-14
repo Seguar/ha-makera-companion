@@ -1,4 +1,6 @@
 """Constants for the Makera Z1 integration."""
+import os
+
 DOMAIN = "makera_companion"
 MANUFACTURER = "Makera"
 
@@ -35,6 +37,12 @@ DEFAULTS = {
     CONF_TIER2_JOB_S: 15,
     CONF_TIER2_IDLE_S: 60,
 }
+
+def media_root(hass):
+    """Where pictures and videos go: <the local media folder>/makera_companion, which is
+    /media/makera_companion on Home Assistant OS."""
+    return os.path.join(hass.config.media_dirs.get("local") or "/media", DOMAIN)
+
 
 SIGNAL_UPDATE = "makera_companion_update_{}"
 SIGNAL_EVENT = "makera_companion_event_{}"

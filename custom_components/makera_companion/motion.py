@@ -32,10 +32,14 @@ DEFAULTS = {
 }
 ALLOWED_G = {0, 1, 2, 3, 4, 17, 21, 28, 40, 49, 53, 54, 61, 64, 80, 90, 94}
 # Firmware motion that is not modelled (probing, ATC, leveling, rotation, relative / inch / offsets).
+# Compared by the whole number, so M495.3 or M490.2 is refused like M495 or M490.
 REFUSED_M = set(range(490, 500)) | {370, 371, 372, 373, 374, 375, 376, 380, 381}
-NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)"
+# M-codes known not to move the machine on their own (M6 is modelled). Anything else is refused.
+ALLOWED_M = {2, 3, 5, 6, 7, 8, 9, 30, 331, 332, 400, 600, 801, 802, 811, 812, 821, 822, 851, 852}
+NUM = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"     # one way to match a number: no backtracking on a bad line
 _WORD = re.compile(rf"([A-Z])\s*({NUM})")
 _COMMENT = re.compile(r"[;(].*")       # the firmware ignores everything from the first ';' or '('
+_PLAIN = re.compile(rf"(?:\s*[A-Z]\s*{NUM})*\s*%?\s*$")     # G-code words only (or the '%' of a tape)
 
 ARC_STEP_MM = 0.1
 MAX_TRACE = 150_000          # moves kept for the picture; a longer program is checked in full
@@ -275,6 +279,26 @@ class Sim:
         self.moves = 0
         self.previous, self.overlap = previous or Cuts(), overlap
         self.cuts, self.tools, self.unknown, self.hit = Cuts(), {}, set(), None
+        if level_area:
+            self._level_check()
+
+    def _level_check(self):
+        """The probe comes down all over the leveling area, also when the program then starts
+        with a tool change (which leaves from the top and is not checked as a move)."""
+        bad = self._inside(self.pos.corners())
+        if bad:
+            raise MotionError(self._outside_reason("the leveling area", bad))
+        x0, y0, x1, y1 = self.pos.region
+        for obstacle in self.m.obstacles + self.m.keepouts:
+            label = "keep-out" if obstacle.get("top_mz") is None else "obstacle"
+            if "r" in obstacle:
+                near = (max(x0, min(obstacle["x"], x1)), max(y0, min(obstacle["y"], y1)))
+                crosses = _crosses(obstacle, near, near)
+            else:
+                crosses = (x0 <= obstacle["x1"] and x1 >= obstacle["x0"]
+                           and y0 <= obstacle["y1"] and y1 >= obstacle["y0"])
+            if crosses:
+                raise MotionError(f"the leveling area reaches {label} '{obstacle['name']}'")
 
     def _err(self, reason, line_no, line):
         e = MotionError(reason, line_no, line)
@@ -461,12 +485,15 @@ class Sim:
                 break
             line = _COMMENT.sub("", raw).upper()
             words = _WORD.findall(line)
+            err = lambda r: self._err(r, no, raw)   # noqa: E731
+            if not _PLAIN.match(line):
+                # '$H', 'goto ...', 'buffer ...': the firmware runs console lines from a file too
+                raise err("not a plain G-code line; the motion guard cannot tell what it does")
             if not words:
                 continue
             gs = [float(v) for k, v in words if k == "G"]
             ms = [float(v) for k, v in words if k == "M"]
             vals = {k: float(v) for k, v in words if k not in "GMN"}
-            err = lambda r: self._err(r, no, raw)   # noqa: E731
             machine = False
             for g in gs:
                 if g not in ALLOWED_G:
@@ -480,8 +507,21 @@ class Sim:
             if "T" in vals:
                 self.last_t = int(vals["T"])
             for m in ms:
-                if m in REFUSED_M:
+                if int(m) in REFUSED_M:
                     raise err(f"M{m:g} moves the machine on its own and is not modelled")
+                if int(m) not in ALLOWED_M or (int(m) == 6 and m != 6):
+                    raise err(f"M{m:g} is not known to the motion guard")
+            # The firmware splits a line at every G or M word: an axis word after an M word
+            # belongs to that M-code, and two motion words are two moves.
+            if ms:
+                owner = None
+                for k, _v in words:
+                    if k in "GM":
+                        owner = k
+                    elif k in "XYZIJ" and owner == "M":
+                        raise err(f"{k} on an M-code line is not modelled")
+            if len(gs) > 1 and sum(1 for g in gs if g in (0, 1, 2, 3)) > 1:
+                raise err("two motion commands on one line are not modelled")
             if 28 in gs:
                 self.g28(no)
                 continue
@@ -508,8 +548,12 @@ class Sim:
         ex, ey = axes.get("X", sx), axes.get("Y", sy)
         if "R" in vals:
             raise err("R-form arcs are not modelled")
+        if "I" not in vals and "J" not in vals:
+            raise err("an arc without I/J")
         cx, cy = sx + vals.get("I", 0.0), sy + vals.get("J", 0.0)
         r = math.hypot(sx - cx, sy - cy)
+        if r < 1e-6:
+            raise err("an arc with no radius")
         a0, a1 = math.atan2(sy - cy, sx - cx), math.atan2(ey - cy, ex - cx)
         cw = self.motion == 2
         span = (a0 - a1) if cw else (a1 - a0)

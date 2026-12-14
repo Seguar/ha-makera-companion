@@ -1,9 +1,10 @@
 """Manual control (advanced option 'manual', needs 'controls'): jog, home, park, spindle and
 starting a file from the machine's SD card.
 
-Every command comes from client.py's fixed builders. Job starts need Idle and online.
-Manual tool confirmation needs a live Tool prompt. The spindle can always be switched
-off again if this module switched it on.
+Every command comes from client.py's fixed builders. The beacon decides which buttons are
+offered; each command then reads the live status in its own connection and is sent only if the
+machine is Idle there (the tool confirmation: at a live Tool prompt). Spindle off is refused
+while a program plays, also after this module switched the spindle on.
 """
 import asyncio
 from dataclasses import asdict
@@ -17,7 +18,9 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .client import (CONFIRM_TOOL, GCODES_DIR, JOG_SPEEDS, JOG_STEPS, MAX_RPM, MIN_RPM, UPLOAD_MAX,
                      UPLOAD_SUFFIXES, TransferError, safe_name)
+from .controls import live_state
 from .jobplan import LIMIT_MM, PlanError, bounds, m495_line, origin_line, tool_changes
+from .jobs import BUSY
 from .guard import Guard
 from .motion import MotionError
 from .protocol import parse_tools
@@ -29,6 +32,9 @@ MAX_PLANS = 50
 
 MANUAL_WINDOW_S = 120          # a jog / home / park does not count as a job start
 SPINDLE_WINDOW_S = 1800        # nor does a manual spindle run, for up to this long
+PLAY_QUIET_S = 5.0
+PLAY_MARGIN_S = 15             # Pause / Stop of an own 'play' stay offered this long past start_s
+SPINDLE_OFF_STATES = ("Idle", "Pause", "Alarm", "Sleep")     # M5 needs no further check there
 
 
 class Manual:
@@ -44,6 +50,9 @@ class Manual:
         self.plans = {}                # uploaded name -> cutting area (xmin, ymin, xmax, ymax)
         self.guard = Guard(hub, controls)
         self.tool_check = ToolCheck(hub)
+        self.sd = {}                   # uploaded name -> (size, stamp) as the SD card listed it then
+        self.play_until = 0.0          # 'play' was sent: Pause and Stop work before the job is counted
+        self._quiet_at = None           # when the machine went quiet after being busy
         self._uploaded = {}             # only uploads witnessed this session
         self._uploading = set()
         self._stop_count = 0
@@ -57,6 +66,28 @@ class Manual:
         self.cancel_start()
         self.guard.finish()
         self._uploaded.clear()
+        self.program_over()
+
+    def own_program(self, now):
+        """This module sent 'play' a moment ago: the tracker counts a job only after start_s of
+        running, and Pause and Stop must not wait for that."""
+        return now < self.play_until
+
+    def program_over(self):
+        """Alarm, emergency stop, Stop, offline, or the machine went quiet again."""
+        self.play_until = 0.0
+        self.spindle_on = False
+
+    def on_beacon(self, prev, state, now):
+        """The program HA started is over (or never ran) once the machine stayed quiet for
+        PLAY_QUIET_S after being busy. One quiet beacon is not the end: the firmware reports
+        Idle whenever its queue is empty and the spindle is off, also inside a program."""
+        if state in BUSY:
+            self._quiet_at = None
+        elif prev in BUSY:
+            self._quiet_at = now
+        if self.play_until and self._quiet_at is not None and now - self._quiet_at >= PLAY_QUIET_S:
+            self.play_until = 0.0
 
     # ---------------------------------------------------------------- saved cutting areas
     # Kept across restarts: 'cat' cannot read a file back on this firmware, so the area of a file
@@ -64,7 +95,10 @@ class Manual:
     def snapshot(self):
         return {n: list(b) for n, b in list(self.plans.items())[-MAX_PLANS:]}
 
-    def restore(self, saved):
+    def sd_snapshot(self):
+        return {n: list(self.sd[n]) for n in self.plans if n in self.sd}
+
+    def restore(self, saved, sd=None):
         if not isinstance(saved, dict):
             return
         for name, box in saved.items():
@@ -72,6 +106,46 @@ class Manual:
                     and all(isinstance(v, (int, float)) and abs(v) <= LIMIT_MM for v in box)
                     and box[0] <= box[2] and box[1] <= box[3]):
                 self.plans[name] = tuple(float(v) for v in box)
+        for name, meta in (sd.items() if isinstance(sd, dict) else ()):
+            if (name in self.plans and isinstance(meta, list) and len(meta) == 2
+                    and type(meta[0]) is int and isinstance(meta[1], str)):
+                self.sd[name] = (meta[0], meta[1])
+
+    def _forget(self, name):
+        """The copy of a file is no longer the one on the SD card: its area, its record and the
+        cached G-code go, so nothing is checked or leveled as the old program."""
+        self.plans.pop(name, None)
+        self.sd.pop(name, None)
+        self._uploaded.pop(name, None)
+        self.hub.save_soon()
+
+    async def _sd_copy(self, s, name, program):
+        """In the start session: the file on the SD card against the copy Home Assistant has.
+        A file sent again from Makera Studio under the same name has another size or time."""
+        listed = {n: (size, stamp) for n, size, stamp in await s.listing(GCODES_DIR)}
+        meta = listed.get(name)
+        if meta is None:
+            raise HomeAssistantError(f"Makera: {name} is not on the machine's SD card")
+        if program.size is None and name not in self.plans:
+            return                                  # nothing is known about this file: nothing to compare
+        known = self.sd.get(name)
+        if known is not None:
+            same = known == meta and program.size in (None, meta[0])
+        else:
+            same = program.size == meta[0]
+        if same:
+            return
+        self._forget(name)
+        if self.hub.monitor:
+            await self.hub.hass.async_add_executor_job(self.hub.monitor.drop_cached, name)
+        if known is None and program.size is None:
+            raise HomeAssistantError(
+                f"Makera: Home Assistant has a leveling area for {name} but no copy of the file to compare "
+                "with the SD card, so the area was dropped: upload the file through Makera Companion again")
+        raise HomeAssistantError(
+            f"Makera: {name} on the SD card ({meta[0]} bytes, {meta[1]}) is not the file Home Assistant "
+            "has a copy of, so its checks and leveling area would be for another program. The old copy "
+            "was dropped: upload the file through Makera Companion again")
 
     # ---------------------------------------------------------------- gating
     def idle(self):
@@ -89,7 +163,8 @@ class Manual:
         if action == "unlock":
             return self.controls.allowed() and self.hub.tracker.state == "Alarm"
         if action == "spindle_off":
-            return self.controls.allowed() and (self.spindle_on or not self.hub.tracker.job_active)
+            t = self.hub.tracker
+            return self.controls.allowed() and (self.spindle_on or not t.job_active or t.state == "Pause")
         if action == "sd_refresh":
             return self.controls.allowed() and not self.hub.tracker.job_active
         if action == "sd_start":
@@ -104,10 +179,10 @@ class Manual:
         if action not in ("start", "sd_start"):
             self.tool_check.clear()
 
-    async def _send(self, fn, window):
-        if window:
-            self.hub.tracker.manual(time.time() + window)
-        await self.controls._do(fn)
+    def _manual(self, window):
+        """What follows is a manual move, not a job. Called after the live state check, so a
+        refused command does not hide a job that has just started."""
+        self.hub.tracker.manual(time.time() + window)
 
     # ---------------------------------------------------------------- actions
     async def jog(self, axis, sign):
@@ -119,14 +194,16 @@ class Manual:
         refused = {}
 
         async def seq(s):
+            st = live_state(await s.status(), "Idle")
             if model:                      # motion guard: check the jog from the real position
                 try:
-                    self.guard.check_jog(model, await s.status() or {}, axis, sign, float(self.step))
+                    self.guard.check_jog(model, st, axis, sign, float(self.step))
                 except MotionError as err:
                     refused["err"] = err
                     return
+            self._manual(MANUAL_WINDOW_S)
             await s.jog(axis, sign, self.step, self.speed)
-        await self._send(seq, MANUAL_WINDOW_S)
+        await self.controls._do(seq)
         if refused:
             await self.guard.refuse(f"jog {axis}{'-' if sign < 0 else '+'}{self.step}", refused["err"], model)
         _LOGGER.info("jog %s%s%s mm (%s)", axis, "-" if sign < 0 else "+", self.step, self.speed)
@@ -146,14 +223,22 @@ class Manual:
         self.hub.tracker.manual(time.time() + MANUAL_WINDOW_S)
         return await self.guard.safe_lower(z, step, feed)
 
+    async def _when_idle(self, send, window):
+        """Send only if the machine answers Idle in the same connection."""
+        async def seq(s):
+            live_state(await s.status(), "Idle")
+            self._manual(window)
+            await send(s)
+        await self.controls._do(seq)
+
     async def home(self):
         self._check("home")
-        await self._send(lambda s: s.command("home"), MANUAL_WINDOW_S)
+        await self._when_idle(lambda s: s.command("home"), MANUAL_WINDOW_S)
         _LOGGER.info("home")
 
     async def park(self):
         self._check("park")
-        await self._send(lambda s: s.command("park"), MANUAL_WINDOW_S)
+        await self._when_idle(lambda s: s.command("park"), MANUAL_WINDOW_S)
         _LOGGER.info("park at clearance")
 
     async def spindle_start(self):
@@ -161,14 +246,24 @@ class Manual:
         rpm = int(self.rpm)
         if not MIN_RPM <= rpm <= MAX_RPM:
             raise HomeAssistantError(f"Makera: spindle speed must be {MIN_RPM}-{MAX_RPM} rpm")
-        await self._send(lambda s: s.spindle_on(rpm), SPINDLE_WINDOW_S)
+        await self._when_idle(lambda s: s.spindle_on(rpm), SPINDLE_WINDOW_S)
         self.spindle_on = True
         self.hub.notify()
         _LOGGER.info("spindle on %s rpm", rpm)
 
     async def spindle_stop(self):
+        """'M5'. Never into a playing program: there the tool would feed on with a standing
+        spindle. Pause and Stop are for that."""
         self._check("spindle_off")
-        await self.controls._do(lambda s: s.command("spindle_off"))
+
+        async def seq(s):
+            state = (await s.status() or {}).get("state")
+            if state not in SPINDLE_OFF_STATES and not await s.not_playing():
+                raise HomeAssistantError(
+                    f"Makera: a program is playing (the machine reports {state or 'nothing'}). "
+                    "Spindle off was not sent: use Pause or Stop")
+            await s.command("spindle_off")
+        await self.controls._do(seq)
         self.spindle_on = False
         self.hub.notify()
         _LOGGER.info("spindle off")
@@ -176,7 +271,12 @@ class Manual:
     async def refresh_files(self):
         self._check("sd_refresh")
 
-        files = await self.controls._do(lambda s: s.listing(GCODES_DIR))
+        async def seq(s):
+            state = (await s.status() or {}).get("state")
+            if state in ("Run", "Home", "Wait", "Hold"):
+                raise HomeAssistantError(f"Makera: the machine is busy ({state}); the file list was not read")
+            return await s.listing(GCODES_DIR)
+        files = await self.controls._do(seq)
         files.sort(key=lambda f: f[2], reverse=True)
         self.files = [name for name, _size, _stamp in files if safe_name(name)]
         if self.selected not in self.files:
@@ -218,9 +318,8 @@ class Manual:
                                      f"ending in {', '.join(UPLOAD_SUFFIXES)})")
         if content is None:
             data = await self.hub.hass.async_add_executor_job(_read, path)
-        text = data.decode("utf-8", "replace")
         try:
-            box = bounds(text)
+            box, plan = await self.hub.hass.async_add_executor_job(_analyse, data)    # long files take seconds
         except PlanError as err:
             raise HomeAssistantError(f"Makera: {err}") from err
 
@@ -231,31 +330,59 @@ class Manual:
         self._uploading.add(name)
         self._uploaded.pop(name, None)
         self.tool_check.clear()
+        began = []
+
+        async def seq(s):
+            live_state(await s.status(), "Idle")
+            began.append(True)                   # from here on the file on the SD card is not the old one
+            blocks = await s.upload(name, data, keep_going)
+            meta = None
+            for again in (False, True):          # the card may list the new file a moment late
+                if again:
+                    await asyncio.sleep(1.0)
+                try:
+                    listed = {n: (size, stamp) for n, size, stamp in await s.listing(GCODES_DIR)}
+                except (OSError, asyncio.TimeoutError) as err:
+                    _LOGGER.debug("no file listing after the upload: %s", err)
+                    return blocks, None
+                meta = listed.get(name)
+                if meta is not None and meta[0] == len(data):
+                    return blocks, meta
+            if meta is not None:
+                raise TransferError(f"the SD card lists {meta[0]} bytes, {len(data)} were sent")
+            return blocks, None
         try:
-            blocks = await self.controls._do(lambda s: s.upload(name, data, keep_going))
+            blocks, meta = await self.controls._do(seq)
             if self.hub.monitor:
                 await self.hub.monitor.remember(name, data)
             self._uploaded[name] = sha256(data).digest()
-        except TransferError as err:
-            raise HomeAssistantError(f"Makera: upload failed: {err}") from err
+        except BaseException as err:
+            if began:                            # a broken transfer: the old area and copy describe nothing
+                self._forget(name)
+                if self.hub.monitor:
+                    await asyncio.shield(self.hub.hass.async_add_executor_job(self.hub.monitor.drop_cached, name))
+            if isinstance(err, TransferError):
+                raise HomeAssistantError(f"Makera: upload failed: {err}") from err
+            raise
         finally:
             self._uploading.remove(name)
             self.tool_check.clear()
         self.plans.pop(name, None)
         self.plans[name] = box          # newest last
+        self.sd.pop(name, None)
+        if meta is not None:
+            self.sd[name] = meta
         while len(self.plans) > MAX_PLANS:
             oldest = next(iter(self.plans))
             del self.plans[oldest]
             self._uploaded.pop(oldest, None)
+            self.sd.pop(oldest, None)
         self.hub.save_soon()
         if name not in self.files:
             self.files.insert(0, name)
         self.selected = name
         self.hub.notify()
         _LOGGER.info("uploaded %s/%s (%d bytes, %d blocks), cutting area %s", GCODES_DIR, name, len(data), blocks, box)
-        names = parse_tools(text)
-        plan = [{"tool": t, "line": n, "name": names.get(t) or ("wired Z probe" if t == 0 else None)}
-                for n, t in tool_changes(text)]
         return {"name": name, "bytes": len(data), "area": box, "tools": plan}
 
     async def set_origin(self, x=0.0, y=0.0):
@@ -264,7 +391,7 @@ class Manual:
             line = origin_line(x, y)
         except PlanError as err:
             raise HomeAssistantError(f"Makera: {err}") from err
-        await self._send(lambda s: s.console(line), MANUAL_WINDOW_S)
+        await self._when_idle(lambda s: s.console(line), MANUAL_WINDOW_S)
         _LOGGER.info("work origin: %s", line)
 
     async def start_job(self, name, level=True, points_x=None, points_y=None, clearance=5.0, force=False,
@@ -300,6 +427,10 @@ class Manual:
         async def seq(s):
             st = await s.status() or {}
             check_status(st, "Idle")
+            uploaded = self._uploaded.get(name)
+            if uploaded and uploaded != program.digest:
+                raise HomeAssistantError("Makera: cached file differs from the upload. Upload it again")
+            await self._sd_copy(s, name, program)
             before["tool"] = st.get("tool")
             if not line and not force and first is not None and first >= 0 and st.get("tool") == first:
                 raise HomeAssistantError(
@@ -322,9 +453,6 @@ class Manual:
                 raise HomeAssistantError("Makera: machine or selection changed before start")
             if name in self._uploading or self.plans.get(name) != box:
                 raise HomeAssistantError("Makera: the file changed before start. Check the upload")
-            uploaded = self._uploaded.get(name)
-            if uploaded and uploaded != program.digest:
-                raise HomeAssistantError("Makera: cached file differs from the upload. Upload it again")
             tool = program.before_start(st["tool"], level, bool(uploaded))
             request = None
             if tool is not None:
@@ -338,6 +466,8 @@ class Manual:
                 await asyncio.sleep(0.1)
                 if stop_count != self._stop_count:
                     raise HomeAssistantError("Makera: start cancelled after leveling request. Playback withheld")
+            self.spindle_on = False            # the program owns the spindle now
+            self.play_until = time.time() + self.hub.tracker.start_s + PLAY_MARGIN_S
             await s.play(name)
             if self.hub.heightmap:
                 self.hub.heightmap.program_started(bool(line))
@@ -471,6 +601,15 @@ class Manual:
             await asyncio.sleep(0.2)          # let it arrive before the session closes
         await self._guarded(seq, attempt)
         _LOGGER.info("tool change confirmed (M490.2)")
+
+
+def _analyse(data):
+    """Executor: the cutting area and the tool plan of an upload. Raises PlanError."""
+    text = data.decode("utf-8", "replace")
+    box = bounds(text)
+    names = parse_tools(text)
+    return box, [{"tool": t, "line": n, "name": names.get(t) or ("wired Z probe" if t == 0 else None)}
+                 for n, t in tool_changes(text)]
 
 
 def _read(path):
