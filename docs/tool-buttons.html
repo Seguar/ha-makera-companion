@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Makera · Tool verification demo</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 var(--font-sans,system-ui,sans-serif);color:var(--foreground,CanvasText)}
+main{max-width:660px;margin:auto;--primary-color:var(--primary,Highlight);--text-primary-color:var(--primary-foreground,HighlightText);--divider-color:var(--border,GrayText);--secondary-text-color:var(--muted-foreground,GrayText)}
+button{font:inherit;font-weight:560;cursor:pointer;color:inherit;border:1px solid transparent;padding:9px 12px;border-radius:var(--radius,9px);background:none;touch-action:manipulation}
+button:disabled{cursor:default}
+button:focus-visible{outline:2px solid var(--ring,Highlight);outline-offset:2px}
+header,footer,.line,.motion{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header,footer,.line{font-size:13px;color:var(--muted-foreground,GrayText)}
+header button,footer button{font-size:13px;padding:8px 0;text-decoration:underline;text-underline-offset:3px}
+header strong{color:var(--foreground,CanvasText);font-weight:650}
+nav{display:grid;grid-template-columns:repeat(3,1fr);background:var(--muted,color-mix(in srgb,CanvasText 6%,Canvas));border-radius:var(--radius,10px);padding:4px;margin:7px 0 10px;gap:4px}
+nav button{font-size:13px;line-height:1.35;min-height:38px;padding:6px 4px}
+nav button[aria-pressed=true]{background:var(--card,Canvas);color:var(--foreground,CanvasText);border-color:color-mix(in srgb,var(--primary-color) 50%,var(--border,GrayText))}
+.motion{border-block:1px solid var(--border,GrayText);padding:10px 0;min-height:67px}
+#outcome{font-size:13px;max-width:63%;overflow-wrap:anywhere}
+#next{line-height:1.24;border-color:var(--border,GrayText);font-size:14px;min-height:44px;flex-shrink:0;max-width:47%}
+#next:disabled{background:var(--muted,Canvas);color:var(--muted-foreground,GrayText)}
+#next:not(:disabled){background:var(--primary-color);color:var(--text-primary-color)}
+makera-tool-check,.result{display:block;border-radius:var(--radius,14px);border:1px solid var(--border,GrayText);background:var(--card,Canvas);margin-top:12px}
+.result{padding:16px;min-height:154px}
+h2{font-size:18px;margin:0 0 7px}p{margin:0}
+#again{margin-top:14px;border-color:var(--border,GrayText)}
+#scenario{font-size:13px;margin:10px 0 0}
+footer{flex-wrap:wrap;gap:2px 12px;margin:7px 0 0}
+footer span:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;background:var(--success,SeaGreen);vertical-align:1px}
+[hidden]{display:none!important}
+@media(max-width:400px){nav button{font-size:12px}#outcome{font-size:12px}#next{font-size:13px;padding:9px}header,footer{font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+  <header><span><strong>Z1 Pro</strong> · Offline simulation</span><button id="reset">Reset</button></header>
+  <nav aria-label="Inspection example">
+    <button data-case="0">T0 probe</button>
+    <button data-case="1">T2 cutter</button>
+    <button data-case="2">Empty collet</button>
+  </nav>
+  <div class="motion">
+    <div role="status" id="outcome"></div>
+    <button id="next" disabled>Start simulation</button>
+  </div>
+  <p id="scenario" hidden>In this example the spindle is empty, even though the controller remembers T5. Choose Cancel.</p>
+  <makera-tool-check></makera-tool-check>
+  <section class="result" hidden aria-live="polite">
+    <h2 id="end-title"></h2><p id="end-text"></p>
+    <button id="again">Try again</button>
+  </section>
+  <footer><span>No machine connection</span><button id="expire">Simulate timeout</button></footer>
+</main>
+<script src="../examples/makera-tool-check.js"></script>
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  const card = document.querySelector("makera-tool-check");
+  const tests = [
+    {action:"Start job", tool:"T0", label:"T0 · wired Z probe", file:"survey.cnc", options:"7 × 6 grid · 5 mm clearance"},
+    {action:"Confirm tool change", tool:"T2", label:"T2 · 30° V-bit, 0.1 mm tip", file:"board.cnc", options:"T0 → T2"},
+    {action:"Start SD file", tool:"T5", label:"T5 · check the setup sheet", file:"board.cnc", options:"No leveling"}
+  ];
+  const check = "sensor.makera_z1p_tool_check", input = "text.makera_z1p_physical_tool";
+  let example = 0, generation = 0, phase, expires;
+  card.setConfig({entity:check, language:"en"});
+  function render(state) {
+    const id = ++generation;
+    const item = tests[example];
+    phase = state;
+    const pending = state === "awaiting";
+    expires = Date.now() + (pending ? 120000 : 60000);
+    const code = String(Math.floor(Math.random()*1e6)).padStart(6,"0");
+    el("scenario").hidden = example !== 2;
+    el("next").textContent = example === 1 ? "Simulate change" : "Start simulation";
+    el("next").disabled = pending;
+    el("outcome").textContent = pending ? "Waiting for your inspection" : "Ready for a separate tap";
+    document.querySelector(".result").hidden = true;
+    el("expire").hidden = card.hidden = false;
+    const attrs = {...item, expires_at:new Date(expires).toISOString()};
+    if (pending) attrs.code = code;
+    card.hass = {
+      connected:true, language:"en", user:{id:"offline"},
+      states:{
+        [check]: {state, attributes:attrs, last_changed:String(id)},
+        [input]: {state:""},
+        "sensor.makera_z1p_state": {state:example === 1 ? "Tool" : "Idle"},
+        "binary_sensor.makera_z1p_online": {state:"on"}
+      },
+      async callService(domain, service, data) {
+        if (id !== generation || domain !== "text" || service !== "set_value" || data.entity_id !== input) throw Error();
+        if (Date.now() >= expires) { timeout(); return; }
+        if (data.value === "cancel") { finish("Cancelled", "The inspection was discarded. Nothing started."); return; }
+        if (!pending || data.value !== item.tool + " " + code) throw Error();
+        render("verified");
+      }
+    };
+  }
+  function select(n) {
+    example = n;
+    document.querySelectorAll("[data-case]").forEach((b,i) => b.setAttribute("aria-pressed",String(i===n)));
+    render("awaiting");
+  }
+  function finish(title,message) {
+    ++generation;
+    phase = "end";
+    card.hass = {states:{[check]:{state:"idle"}}};
+    card.hidden = el("expire").hidden = el("next").disabled = el("scenario").hidden = true;
+    el("outcome").textContent = "Simulation ended";
+    document.querySelector(".result").hidden = false;
+    el("end-title").textContent = title;
+    el("end-text").textContent = message;
+  }
+  function timeout() { finish("Check expired","Start stays locked. A new request needs a fresh inspection."); }
+  document.querySelectorAll("[data-case]").forEach((b,i) => b.onclick = () => select(i));
+  el("reset").onclick = el("again").onclick = () => select(example);
+  el("expire").onclick = timeout;
+  el("next").onclick = () => {
+    if (phase !== "verified") return;
+    if (Date.now() >= expires) { timeout(); return; }
+    if (example === 2) finish("Incorrect inspection", "The controller cannot detect an empty spindle. A false confirmation could have allowed a real start.");
+    else finish(example ? "Tool change simulated" : "Start simulated","Only your second, separate tap completed the simulation. No commands reached the CNC.");
+  };
+  select(0);
+  setInterval(() => { if (phase !== "end" && Date.now() >= expires) timeout(); },200);
+})();
+</script>
+</body>
+</html>

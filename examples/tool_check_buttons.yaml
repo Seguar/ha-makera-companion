@@ -1,0 +1,67 @@
+# Optional alternative to tool_check.yaml. First load makera-tool-check.js as a dashboard module.
+# Keep the native motion controls ABOVE the inspection card to separate the two taps.
+type: vertical-stack
+cards:
+  - type: entities
+    title: Spindle inspection
+    show_header_toggle: false
+    entities:
+      - entity: sensor.makera_z1p_tool_current
+        name: Controller reports
+      - type: conditional
+        conditions:
+          - entity: sensor.makera_z1p_state
+            state: Tool
+          - entity: sensor.makera_z1p_tool_check
+            state: idle
+          - entity: button.makera_z1p_confirm_tool_change
+            state_not: unavailable
+        row:
+          entity: button.makera_z1p_confirm_tool_change
+          name: Request a tool check
+      - type: conditional
+        conditions:
+          - entity: sensor.makera_z1p_tool_check
+            state: verified
+          - entity: sensor.makera_z1p_state
+            state: Idle
+          - entity: button.makera_z1p_start_after_check
+            state_not: unavailable
+        row:
+          entity: button.makera_z1p_start_after_check
+          name: Start job
+      - type: conditional
+        conditions:
+          - entity: sensor.makera_z1p_tool_check
+            state: verified
+          - entity: sensor.makera_z1p_state
+            state: Tool
+          - entity: button.makera_z1p_confirm_tool_change
+            state_not: unavailable
+        row:
+          entity: button.makera_z1p_confirm_tool_change
+      - type: conditional
+        conditions:
+          - entity: sensor.makera_z1p_tool_check
+            state: verified
+          - entity: sensor.makera_z1p_state
+            state: Idle
+          - entity: button.makera_z1p_start_after_check
+            state: unavailable
+          - entity: button.makera_z1p_sd_start
+            state_not: unavailable
+        row:
+          entity: button.makera_z1p_sd_start
+  - type: conditional
+    conditions:
+      - condition: or
+        conditions:
+          - condition: state
+            entity: sensor.makera_z1p_tool_check
+            state: awaiting
+          - condition: state
+            entity: sensor.makera_z1p_tool_check
+            state: verified
+    card:
+      type: custom:makera-tool-check
+      entity: sensor.makera_z1p_tool_check

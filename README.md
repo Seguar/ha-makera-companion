@@ -288,12 +288,21 @@ The Z1 can report a tool after someone has removed it. A camera frame can also b
 or show only part of the spindle. Inspect the actual tool against the job's setup sheet.
 With Manual control enabled, HA asks for this inspection before a silent start and at
 each manual tool acceptance. This feature has been tested locally against a simulated
-Z1. The [dashboard example](examples/tool_check.yaml) uses built-in HA cards.
-The [offline walkthrough](docs/tool-check.html) runs without HA.
+Z1. The [built-in card example](examples/tool_check.yaml) uses typed responses.
+The [optional button card](examples/tool_check_buttons.yaml) lets you confirm the displayed
+tool with a tap. Try the offline [button demo](docs/tool-buttons.html) or the
+[typed walkthrough](docs/tool-check.html) from a local checkout.
+
+For the button card, copy [makera-tool-check.js](examples/makera-tool-check.js) to
+`/config/www/makera-tool-check.js` and add `/local/makera-tool-check.js` as a JavaScript
+module in Dashboard resources. Use the button card YAML in place of the typed example.
+It expects the standard sensor, input and button names for one machine. For another
+machine, replace `makera_z1p` consistently. The card follows the dashboard language
+(English or Russian). The existing HA notification still offers typed entry.
 
 To test cancellation on an idle machine, use `check_job` with `test_cancel: true`.
 If the simulation passes and the reported tool would need inspection before the start,
-HA opens a test prompt. Enter `cancel` in **Physical tool**. The test has no approval
+HA opens a test prompt. Tap **Cancel** or enter `cancel` in **Physical tool**. The test has no approval
 code or start settings and cannot verify a tool. The default dry run only previews
 the check. Both modes read status without sending a start or tool command.
 
@@ -303,14 +312,16 @@ the check. Both modes read status without sending a start or tool command.
    The check never queues a future start.
 2. **Inspect in person.** Check the file, settings, any overrides, bit type, tip geometry,
    diameter and seating. For T0, check the wired probe, its connection and the cable path.
-   Enter the observed tool ID, a space and the six-digit code in **Physical tool** within
-   two minutes. For example, if you see T2 and the code is 123456, enter `T2 123456`.
-   Enter `empty` or `cancel` if uncertain. A mismatch discards the request.
+   If the installed tool matches, tap **I verified T0 is installed** (for T0) within two
+   minutes. The card submits the tool and check code from that screen only when you tap.
+   With typed entry, enter the observed tool ID, a space and the six-digit code in
+   **Physical tool**, for example `T2 123456`. A mismatch discards the request.
+   If the spindle is empty or you are unsure, tap **Cancel** or type `cancel`.
 3. **Decide whether to proceed.** Entering a match only records your inspection. Within
    60 seconds the same signed-in operator can press **Start job after tool check** for a
    service request, **Start selected file** for the SD button or **Confirm tool change**
    for a tool prompt. Repeating the identical service call directly also works. The Z1
-   can move immediately on this step. Enter `cancel` to discard a verified check.
+   can move immediately on this step. Tap **Cancel** or enter `cancel` to discard a verified check.
 
 The integration reads fresh status on the command connection.
 
