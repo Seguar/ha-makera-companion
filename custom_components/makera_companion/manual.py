@@ -339,6 +339,8 @@ class Manual:
                 if stop_count != self._stop_count:
                     raise HomeAssistantError("Makera: start cancelled after leveling request. Playback withheld")
             await s.play(name)
+            if self.hub.heightmap:
+                self.hub.heightmap.program_started(bool(line))
             self.guard.reserve(name, text, checked.get("sim"))
         await self._guarded(seq, attempt)
         how = "leveled" if line else "not leveled"

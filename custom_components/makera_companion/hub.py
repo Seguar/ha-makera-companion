@@ -137,6 +137,7 @@ class MakeraHub:
             self.controls.paused_rpm = rpm if isinstance(rpm, int) and 1000 <= rpm <= 13000 else None
             self.controls.pause_pending_until = float(until) if isinstance(until, (int, float)) else 0.0
             self.controls.hold_in_tool = c.get("hold_in_tool") is True
+            self.controls.hold_spindle_off = c.get("hold_spindle_off") is True
         if saved and self.jobinfo:
             self.jobinfo.restore(saved.get("jobinfo"))
         if saved and self.manual:
@@ -232,30 +233,40 @@ class MakeraHub:
         if self.stopped:
             return
         if announce:
-            if info.get("noisy") and self.map_gate_enabled():
-                self.hass.async_create_task(self._gate(info))   # the event follows the hold attempt
+            if not info.get("noisy"):
+                self._announce_map(info, None)
+            elif not self.map_gate_enabled():
+                self._announce_map(info, "off")
+            elif not info.get("confirmed", True):
+                self._announce_map(info, "unconfirmed")        # two reads never agreed: no hold on it
             else:
-                self._announce_map(info, held=False)
+                self.hass.async_create_task(self._gate(info))   # the event follows the hold attempt
         self._push(time.time(), force=True)
 
     def map_gate_enabled(self):
         return bool(self.controls and self.entry.options.get(CONF_MAP_GATE, DEFAULTS[CONF_MAP_GATE]))
 
     async def _gate(self, info):
-        held = False
+        gate = "failed"
         try:
-            held = await self.controls.hold_for_map()
+            gate = "held" if await self.controls.hold_for_map() else "not_at_prompt"
         except HomeAssistantError as err:
             _LOGGER.error("%s: height map is noise, but the suspend failed: %s", self.name, err)
-        self._announce_map(info, held=held)
+        self._announce_map(info, gate)
 
     @callback
-    def _announce_map(self, info, held):
+    def _announce_map(self, info, gate):
+        """gate: None for a good map; for a noisy one 'held' (suspended at the tool prompt),
+        'off' (option off), 'not_at_prompt' (the machine was not waiting for a tool: never
+        suspended in a cut), 'unconfirmed' or 'failed'."""
         if self.stopped:
             return
+        worst = sorted(info["outliers"], key=lambda o: -abs(o["dev"]))[:5]
         attrs = {"path": info["path"], "range_mm": info["range_mm"], "outliers": len(info["outliers"]),
                  "noise_mm": info.get("noise_mm"), "step_mm": info.get("step_mm"),
-                 "scatter": bool(info.get("scatter")), "noisy": bool(info.get("noisy")), "held": held,
+                 "scatter": bool(info.get("scatter")), "noisy": bool(info.get("noisy")),
+                 "held": gate == "held", "gate": gate,
+                 "points": [{"x": round(o["x"], 1), "y": round(o["y"], 1), "dev": o["dev"]} for o in worst],
                  "start": iso(self.tracker.job_start)}
         _LOGGER.info("%s: job event height_map %s", self.name, attrs)
         async_dispatcher_send(self.hass, self.signal_event, "height_map", attrs)
@@ -314,6 +325,8 @@ class MakeraHub:
             if self.manual:
                 self.manual.disconnected()
             self._online_since = now               # first beacon of an online spell
+            if self.heightmap and self.ready and not self.tracker.job_active and state == "Idle":
+                self.heightmap.start()             # no map read yet (the machine was off): read it now
         events = self.tracker.beacon(state, now)
         if self.manual:
             self.manual.guard.on_beacon(now)
@@ -411,7 +424,7 @@ class MakeraHub:
         if self.stopped or self.tracker.job_start != start or time.time() < self.controls.pause_pending_until:
             return
         try:
-            await self.controls.hold_for_map()
+            await self.controls.hold_for_z()
         except HomeAssistantError as err:
             _LOGGER.error("%s: could not suspend after Z drift: %s", self.name, err)
 
@@ -425,7 +438,8 @@ class MakeraHub:
         if self.controls:
             data["controls"] = {"paused_rpm": self.controls.paused_rpm,
                                 "pause_pending_until": self.controls.pause_pending_until,
-                                "hold_in_tool": self.controls.hold_in_tool}
+                                "hold_in_tool": self.controls.hold_in_tool,
+                                "hold_spindle_off": self.controls.hold_spindle_off}
         if self.manual:
             data["plans"] = self.manual.snapshot()
             data["board"] = self.manual.guard.snapshot()

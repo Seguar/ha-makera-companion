@@ -65,7 +65,7 @@ names must come from the machine's own file list, and there is no way to send fr
 | Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
 | Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
 | Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. For the monitor, downloads the job's file (`download /sd/gcodes/<file>`) only while the machine waits at a tool prompt, never while it cuts (the Wi-Fi module streams the running file to the controller), and not at all when the file was uploaded through HA. |
-| Height-map gate | With Controls: `suspend` once, when the job's probed height map is noise (see below). Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
+| Height-map gate | With Controls: `suspend` once, when the map probed in the running job is noise (see below), and only while the machine waits at the tool prompt after the probing, never while it runs. Resume after such a hold is a plain `resume` (no spindle start: the program restarts it after its tool change). |
 | Manual control (advanced) | Jog `$J`, home `$H`, park `M496.1`, spindle `M3 S..`/`M5`, `play /sd/gcodes/<file>`. Only while the machine is idle and no job is running or paused. Services (below): file upload to `/sd/gcodes` (the Wi-Fi module's transfer, as Makera Studio), work origin `G10L20P0 X.. Y..`, `buffer M495 …` (Studio's Z probe + leveling line) before `play`, and `M490.2` (tool change done) only while the machine waits in Tool on a manual tool changer. Unlock `$X` clears an Alarm (nothing moves; home before the next job), only while the machine is in Alarm and only for halt reasons that need no reset or power cycle: hard limit, motor errors, spindle stall, SD error and spindle alarm are refused. |
 | Operator tool check (advanced) | On by default. With Manual control enabled, ask for inspection before silent starts and manual tool acceptance. Switching it off permits immediate action on the first request. |
 | Tier 2 status | The read-only `?` status every 15–60 s: progress, ETA, tool, spindle, feed, halt reason. Not yet tested next to a connected Makera Studio; leave it off unless you want to try. |
@@ -78,21 +78,33 @@ Notes:
   needs *Controls*.
 - **Control-box fan:** the firmware keeps it at least at 20 % + 2.5 % per °C above 20 °C
   (`temperatureswitch.power` in the machine's config), so lower settings come back up.
-- **Height map:** the grid is read once at start-up and, during a job, every 20 s while the
-  machine probes the job's area (it fills the grid row by row). The image and sensor follow
-  each row; the job event `height_map` fires once the grid is complete: at the next tool
-  change, after 90 s without changes, or when the job ends. A point more than 0.04 mm from
-  the median of its neighbours is marked as a step (usually dust or a burr under the probe); the
-  map's `step_mm` is the largest such distance.
+- **Height map:** the grid is read when the machine comes online and, during a job, every
+  20 s while the machine probes the job's area (it fills the grid row by row). The image and
+  sensor follow each row; the job event `height_map` fires once the grid is complete: at the
+  next tool change, after 90 s without changes, or when the job ends. Only a map probed in
+  the running job is announced: the grid must differ from the one the machine held before
+  the job and come back the same twice. A reply that lost a line (rows missing from the
+  known map, or a gap between rows) is ignored, and a program started through HA without
+  leveling is not read at all.
+- **Steps:** each point is compared with the straight lines through its neighbours (along
+  X, along Y and both diagonals), and the median of those distances is its deviation. A
+  tilted board gives 0 and a smooth bow or a lifted edge only its curvature, so the slope
+  never counts. Above 0.04 mm the point is marked as a step (usually dust or a burr under
+  the probe, or a row the probe read too high); `step_mm` is the largest deviation. The
+  worst point is taken out first, so a good point next to bad ones stays unmarked.
 - **Noisy height map / gate:** the map's `noise_mm` is the mean distance of each point from the
-  mean of its direct neighbours. A tilted or bowed board stays under 0.005 mm; probe touches that
-  scatter (chips, dust, a bad probe contact) score 0.05 mm, and leveling with such a map drives the
-  cutter up and down by about as much. Above 0.02 mm, or with any step, the map is marked `noisy`, its PNG says so,
-  and the `height_map` event carries `noisy: true` (with `scatter` and `step_mm` saying which). With the **height-map gate** option (needs
-  Controls, off by default) HA also sends `suspend` when that happens, normally while the machine
-  waits in Tool for the cutter after probing. While suspended, the machine's button does nothing;
-  Stop cancels the job, Resume returns the machine to the tool-change wait (event attribute
-  `held: true`). Untested on a real machine so far.
+  middle of its two neighbours, over every direction that has both. A tilted, bowed or
+  edge-lifted board stays under 0.007 mm; probe touches that scatter (chips, dust, a bad
+  probe contact) score 0.04 mm and more, and leveling with such a map drives the cutter up
+  and down by about as much. Above 0.02 mm, or with any step, the map is marked `noisy`, its
+  PNG says so, and the `height_map` event carries `noisy: true` (with `scatter`, `step_mm`
+  and `points`, the five worst steps as `x`, `y`, `dev`). With the **height-map gate**
+  option (needs Controls, off by default) HA also sends `suspend`, and only while the
+  machine waits at the tool prompt that follows the probing (checked in the live status
+  right before sending). A running machine is never suspended by this check: the event then
+  has `gate: not_at_prompt` and `held: false`. Other values of `gate`: `held`, `off`,
+  `unconfirmed` (two reads never agreed), `failed`. While suspended, the machine's button
+  does nothing; Stop cancels the job, Resume returns the machine to the tool-change wait.
 - **Job services** (manual control): `makera_companion.upload_file`
   (`path` in an allowed folder such as `/media`, optional `name`, or `content` with the G-code
   text and a `name`; returns the file's cutting area and its tool changes in order), `set_work_origin` (`x`, `y`: the current position becomes that work X/Y),
@@ -247,8 +259,9 @@ Notes:
     stock does not raise a drift.
   - A drift sends a persistent notification and a `z_drift` job event with `kind` (`z0` or
     `tool`), `scope` (`job` or `board`), `board`, signed `delta_mm`, `limit_mm` and `tool`.
-    With the height-map gate on, a drift inside the running job also suspends it; a drift
-    across jobs only notifies.
+    With the height-map gate on, a drift inside the running job also suspends it, at a tool
+    prompt or while the spindle stands still (never in a cut; Resume then does not start
+    the spindle); a drift across jobs only notifies.
   - `sensor.makera_z1p_z_zero` shows the last top and the last 10 entries for the board
     (200 kept across boards).
 - **Current tool and tool plan:** `sensor.makera_z1p_tool_current` says what is in the spindle

@@ -39,7 +39,7 @@
           "tier2_interval_idle_s": "Tier 2 interval when idle (s)",
           "camera": "Built-in camera (on demand; may pause Makera Studio's camera view while HA watches)",
           "controls": "Controls: pause / resume / stop the job, work light, fans, external output, auto modes",
-          "height_map_gate": "Height-map gate: suspend the job when the auto-leveling map is noise (probe scatter above 0.02 mm), before the cut starts (needs Controls)",
+          "height_map_gate": "Height-map gate: suspend the job at the tool prompt after probing when the new auto-leveling map is noise (scatter above 0.02 mm or a step above 0.04 mm). Never while the machine runs (needs Controls)",
           "timelapse": "Job timelapse (MP4 in /media/makera_companion/timelapse)",
           "timelapse_interval_s": "Timelapse (camera source): seconds between frames",
           "timelapse_source": "Timelapse source: z1 = the machine's own recording, downloaded after the job; camera = frames from the built-in camera during the job (needs the camera option)"

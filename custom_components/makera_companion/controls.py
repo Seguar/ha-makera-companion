@@ -33,6 +33,7 @@ class Controls:
         self.pause_pending_until = 0.0
         self.paused_rpm = None
         self.hold_in_tool = False   # suspended by the height-map gate during a tool change
+        self.hold_spindle_off = False   # suspended by a check while the spindle stood still
         self.alarm = None           # {'code', 'reason'} read once when the machine enters Alarm
         self.waiting = 0            # user commands waiting for the connection (a monitor fetch yields)
         self.task = None
@@ -127,6 +128,8 @@ class Controls:
             self.paused_rpm = rpm if MIN_RPM <= rpm <= MAX_RPM else None
             await s.command("suspend")
         await self._do(seq)
+        # a hold by a check that was resumed outside HA must not turn this resume into a plain one
+        self.hold_in_tool = self.hold_spindle_off = False
         self.pause_pending_until = time.time() + PAUSE_WAIT_S
         self.hub.tracker.hold(time.time() + PAUSE_HOLD_S)
         self.hub.save_soon()
@@ -135,32 +138,56 @@ class Controls:
             self.hub.hass.async_create_task(self.on_paused())
 
     async def hold_for_map(self):
-        """Height-map gate: suspend the job (Run, or Tool right after probing). Returns True if
-        'suspend' was sent. In Tool the spindle is already off; after that hold, resume is a
-        plain 'resume' because the program restarts the spindle after its tool change."""
+        """Height-map gate: suspend the job at the tool prompt that follows the probing, and
+        nowhere else. Returns True if 'suspend' was sent. The spindle is off there, so resume
+        after this hold is a plain 'resume': the program starts the spindle after its tool
+        change. A machine that is cutting is never suspended by a check (2026-12-14: a hold
+        in Run left a V-bit standing in the copper)."""
+        return await self._hold("Tool", "height map")
+
+    async def hold_for_z(self):
+        """Z drift inside a job: suspend at a tool prompt, or in Run while the spindle stands
+        still (after a tool was measured, before the program starts it). Never in a cut."""
+        return await self._hold("Tool or stopped spindle", "Z drift")
+
+    async def _hold(self, where, why):
         t = self.hub.tracker
         if not (self.allowed() and t.job_active and t.state in ("Run", "Tool")):
             return False
-        in_tool = t.state == "Tool"
+        if where == "Tool" and t.state != "Tool":
+            _LOGGER.warning("%s check: the machine is not at a tool prompt; not suspended", why)
+            return False
         if self.hub.manual:
             self.hub.manual.tool_check.clear()
+        sent = {}
 
         async def seq(s):
             st = await s.status() or {}
             if self.hub.manual:
                 self.hub.manual.guard.observe(st)
-            rpm = int(st.get("spindle_target") or st.get("spindle_rpm") or 0)
-            self.paused_rpm = rpm if not in_tool and MIN_RPM <= rpm <= MAX_RPM else None
+            live = st.get("state")
+            turning = (st.get("spindle_rpm") or 0) > 0
+            if live not in ("Run", "Tool") or (where == "Tool" and live != "Tool") or turning or (
+                    live == "Run" and st.get("spindle_rpm") is None):
+                sent["skip"] = f"state {live}, spindle {st.get('spindle_rpm')} rpm"
+                return
+            sent["in_tool"] = live == "Tool"
             await s.command("suspend")
         await self._do(seq)
-        self.hold_in_tool = in_tool
+        if "skip" in sent:
+            _LOGGER.warning("%s check: not suspended (%s)", why, sent["skip"])
+            return False
+        self.paused_rpm = None
+        self.hold_in_tool = sent["in_tool"]
+        self.hold_spindle_off = True     # resume must not start a spindle that was not turning
         if self.hub.manual:
             self.hub.manual.tool_check.clear()
             self.hub.notify()
         self.pause_pending_until = time.time() + PAUSE_WAIT_S
         t.hold(time.time() + PAUSE_HOLD_S)
         self.hub.save_soon()
-        _LOGGER.warning("job suspended by gate (%s)", "in tool change" if in_tool else "while running")
+        _LOGGER.warning("job suspended by the %s check (%s)", why,
+                        "at the tool prompt" if sent["in_tool"] else "spindle stopped")
         if t.state == "Pause":
             self.hub.hass.async_create_task(self.on_paused())
         return True
@@ -185,7 +212,7 @@ class Controls:
             st = await s.status() or {}
             running = (st.get("spindle_rpm") or 0) >= MIN_RPM
             rpm = self.paused_rpm or int(st.get("spindle_target") or 0)
-            if not running and not self.hold_in_tool:
+            if not running and not self.hold_in_tool and not self.hold_spindle_off:
                 if not MIN_RPM <= rpm <= MAX_RPM:
                     raise HomeAssistantError("Makera: spindle speed before the pause is unknown; resume in Makera Studio")
                 await s.spindle_on(rpm)
@@ -193,7 +220,7 @@ class Controls:
             await s.command("resume")
         await self._do(seq)
         self.paused_rpm = None
-        self.hold_in_tool = False
+        self.hold_in_tool = self.hold_spindle_off = False
         self.hub.save_soon()
         self.hub.notify()
         _LOGGER.info("resume sent")
@@ -218,7 +245,7 @@ class Controls:
         self.hub.tracker.end_soon()
         self.pause_pending_until = 0.0
         self.paused_rpm = None
-        self.hold_in_tool = False
+        self.hold_in_tool = self.hold_spindle_off = False
         _LOGGER.warning("emergency stop sent (Ctrl-X)")
 
     async def read_alarm(self):
@@ -260,7 +287,7 @@ class Controls:
             self.hub.tracker.end_soon()
         self.pause_pending_until = 0.0
         self.paused_rpm = None
-        self.hold_in_tool = False
+        self.hold_in_tool = self.hold_spindle_off = False
         _LOGGER.info("abort sent%s", "" if ended is None else
                      " and the tool wait ended (M490.2)" if ended else ", the machine still waits for a tool")
         if run and status:

@@ -1,5 +1,5 @@
 """Tests for the HA-free modules (protocol, jobs). Run: python3 -m unittest discover tests"""
-import importlib.util, os, unittest
+import importlib.util, json, os, unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "custom_components", "makera_companion")
 
@@ -132,6 +132,50 @@ class HeightMap(unittest.TestCase):
         self.assertAlmostEqual(s["range_mm"], 0.152, places=3)
         self.assertEqual(sorted((o["x"], o["y"]) for o in s["outliers"]),
                          [(0.0, 7.6215), (2.4895, 0.0), (4.979, 15.243)])
+
+    MAPS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "height_maps.json")))
+
+    def test_slope_and_smooth_lift_are_not_steps(self):
+        """2026-12-14: a board rising 0.11 mm toward one edge was marked as steps (every point
+        of the edge column), because the old check compared a point with neighbours on one
+        side only. A plain tilt of 0.05 mm per point was enough."""
+        tilt = {"x": [0, 6, 12, 18], "y": [0, 5, 10, 15, 20],
+                "z": [[round(0.05 * ix + 0.03 * iy, 4) for ix in range(4)] for iy in range(5)]}
+        s = HM.summary(tilt)
+        self.assertEqual((s["outliers"], s["noisy"], s["step_mm"], s["noise_mm"]), ([], False, 0.0, 0.0))
+        for name in ("edge_lift_7x4", "edge_lift_lost_line", "corner_lift_5x9"):
+            s = HM.summary(self.MAPS[name]["grid"])
+            self.assertFalse(s["noisy"], name)
+            self.assertLess(s["step_mm"], 0.02, name)
+            self.assertLess(s["noise_mm"], 0.007, name)
+
+    def test_probe_faults_stay_marked(self):
+        row = HM.summary(self.MAPS["shifted_row_3x9"]["grid"])
+        self.assertTrue(row["noisy"] and not row["scatter"])
+        self.assertGreaterEqual(len(row["outliers"]), 5)     # a kink between rows, all along them
+        noise = HM.summary(self.MAPS["scatter_5x9"]["grid"])
+        self.assertTrue(noise["scatter"] and noise["noise_mm"] > 0.04)
+        # one point 0.09 mm high in a tilted map: that point only, not its neighbours
+        g = {"x": [0, 6, 12, 18], "y": [0, 5, 10, 15, 20],
+             "z": [[round(0.05 * ix + 0.03 * iy, 4) for ix in range(4)] for iy in range(5)]}
+        for ix, iy in ((1, 2), (3, 2), (0, 0)):            # inside, on an edge, in a corner
+            z = [r[:] for r in g["z"]]
+            z[iy][ix] += 0.09
+            out = HM.outliers({**g, "z": z})
+            self.assertEqual([(o[0], o[1]) for o in out], [(ix, iy)])
+            self.assertAlmostEqual(out[0][3], 0.09, places=3)
+
+    def test_lost_line(self):
+        """2026-12-14: an M375.1 reply lost its Y 0 line during a job; the shorter grid was taken
+        for a newly probed map and the job was suspended in a cut."""
+        full, short = self.MAPS["edge_lift_7x4"]["grid"], self.MAPS["edge_lift_lost_line"]["grid"]
+        self.assertTrue(HM.truncated(short, full))
+        self.assertFalse(HM.truncated(full, short) or HM.truncated(full, full) or HM.truncated(short, None))
+        other = {**short, "z": [[v + 0.001 for v in r] for r in short["z"]]}     # probed again: new values
+        self.assertFalse(HM.truncated(other, full))
+        lines = self.TEXT.splitlines(keepends=True)
+        self.assertIsNone(HM.parse_grid("".join(lines[:2] + lines[3:])))         # a middle row lost: a gap
+        self.assertEqual(len(HM.parse_grid("".join(lines[1:]))["y"]), 4)          # an end row: looks whole
 
     def test_png(self):
         try:
