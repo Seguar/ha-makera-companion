@@ -55,6 +55,7 @@ class Manual:
 
     def disconnected(self):
         self.cancel_start()
+        self.guard.finish()
         self._uploaded.clear()
 
     # ---------------------------------------------------------------- saved cutting areas
@@ -338,8 +339,7 @@ class Manual:
                 if stop_count != self._stop_count:
                     raise HomeAssistantError("Makera: start cancelled after leveling request. Playback withheld")
             await s.play(name)
-            if "sim" in checked:
-                self.guard.record(checked["sim"])
+            self.guard.reserve(name, text, checked.get("sim"))
         await self._guarded(seq, attempt)
         how = "leveled" if line else "not leveled"
         if "err" in checked:
@@ -457,6 +457,7 @@ class Manual:
         async def seq(s):
             st = await s.status() or {}
             check_status(st, "Tool")
+            self.guard.observe(st)
             tracker, job = self.hub.tracker, self.hub.jobinfo
             if not self.can("confirm_tool_change"):
                 raise HomeAssistantError("Makera: the machine is not waiting for a tool change")

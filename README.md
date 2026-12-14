@@ -121,9 +121,18 @@ Notes:
   check (programs only). The guard needs the file's G-code, so the file must have been uploaded
   through HA or played before.
 
-  **Cuts on this board.** After a checked start sends `play`, the guard records all planned
-  feed cuts (`G1`, `G2`, `G3` below work Z0), even if the job later stops early. A dry run,
-  refused start or start with `force_motion: true` adds nothing. The record survives a restart.
+  **Cuts on this board.** A checked start reserves the planned feed cuts (`G1`, `G2`, `G3`
+  below work Z0) while the file plays. A dry run, refused start or start with
+  `force_motion: true` adds nothing. On **Stop** in HA, once the Z1 confirms the file has
+  closed, the guard keeps cuts through the final reported line. At a tool prompt it can
+  also identify the stopping point from a unique tool change. Stopping at the first cutter
+  prompt after leveling, before any cut, leaves the board history unchanged. You can check
+  and retry the same file without clearing the board.
+
+  The record estimates where the program cut. It cannot establish physical contact. If the
+  stop position is uncertain, HA restarts during playback, the machine is lost, or the job
+  ends without a confirmed HA Stop, the entire reserved path stays protected. Existing
+  records survive upgrades. The guard never removes an older cut when releasing a reservation.
   It uses a 0.1 mm grid in machine X/Y, so changing the work origin leaves earlier cuts in
   place. Rounding can flag very close passes as overlaps. A repeat at the same origin also
   counts. Travel above Z0 can cross old cuts. For an intentional second pass, give

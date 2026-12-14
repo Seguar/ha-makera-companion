@@ -252,6 +252,10 @@ class Sim:
         if not mpos or None in mpos or None in w:
             raise MotionError("the machine's position is unknown (no MPos/WPos in its status)")
         self.m, self.board = model, board
+        # Keep just the inputs needed for a partial replay, independent of the capped picture trace.
+        self.initial = (model, board, dict(status, mpos=tuple(mpos)), level_area, level_height)
+        self.first_cut = self.last_cut = None
+        self.prompts = {0: (status.get("tool"), 0)} if level_area and status.get("tool") != 0 else {}
         self.wco = (mpos[0] - w[0], mpos[1] - w[1])
         self.zoff = mpos[2] - w[2]                  # G54 Z + tool length offset of the active tool
         self.tool = status.get("tool")
@@ -325,9 +329,12 @@ class Sim:
                 if _crosses(obstacle, start, end):
                     raise err(f"insufficient clearance over {label} '{obstacle['name']}'")
 
-    def _cut(self, a, b, arc, err):
+    def _cut(self, a, b, arc, err, line_no):
         if min(a.z or 0, b.z or 0) >= 0:
             return
+        if self.first_cut is None:
+            self.first_cut = line_no
+        self.last_cut = line_no
         size = self.tools.get(self.tool)
         if size is None:
             self.unknown.add(f"T{self.tool}" if self.tool is not None else "active tool")
@@ -415,7 +422,7 @@ class Sim:
         if (xy_change or down) and not (a.top and b.top) and (self.m.obstacles or self.m.keepouts):
             self._obstacles(a, b, arc, err)
         if kind == 1 and line_no is not None:
-            self._cut(a, b, arc, err)
+            self._cut(a, b, arc, err, line_no)
         if not b.top and b.z is not None:
             self.min_z = b.z if self.min_z is None else min(self.min_z, b.z)
         if self.trace is not None and len(self.trace) < MAX_TRACE:
@@ -435,6 +442,8 @@ class Sim:
     def tool_change(self, tool, line_no=None):
         if tool is None or tool == self.tool:
             return                                   # same tool: the firmware does nothing
+        # A repeated target cannot locate the stopped file on its own.
+        self.prompts[tool] = (self.tool, line_no) if tool not in self.prompts else None
         self._jump(Pos(self.pos.region, None, True), line_no)  # measured at the sensor, back over the same X/Y at the top
         self.tool, self.zoff = tool, None
 
@@ -444,10 +453,12 @@ class Sim:
         self._jump(Pos((x, y, x, y), None, True), line_no)
 
     # ------------------------------------------------------------------ a program
-    def run(self, gcode):
+    def run(self, gcode, *, through_line=None):
         self.tools = tool_sizes(gcode)
         prev = None
         for no, raw in enumerate(gcode.splitlines(), 1):
+            if through_line is not None and no > through_line:
+                break
             line = _COMMENT.sub("", raw).upper()
             words = _WORD.findall(line)
             if not words:
@@ -512,6 +523,61 @@ class Sim:
             pts.append((cx + r * math.cos(t) + self.wco[0], cy + r * math.sin(t) + self.wco[1]))
         pts[-1] = (ex + self.wco[0], ey + self.wco[1])
         return pts
+
+
+class CutRun:
+    """One checked playback. Keep its original frame and program, never a live or reloaded file."""
+
+    def __init__(self, name, text, sim):
+        self.name, self.text, self.initial = name, text, sim.initial
+        self.previous = sim.previous
+        self.protected = self.previous.merged(sim.cuts)
+        self.first, self.last, self.prompts = sim.first_cut, sim.last_cut, sim.prompts
+        self.seen_line = 0
+        self.seen_contact = False
+
+    def observe(self, st):
+        """Live polls can contradict a stop snapshot. They can miss cuts between polls."""
+        if not st:
+            return
+        self.seen_line = max(self.seen_line, st.get("played_lines") or 0)
+        prompt = self.prompts.get(st.get("target_tool"))
+        if st.get("state") == "Tool" and prompt:
+            self.seen_line = max(self.seen_line, prompt[1])
+        if (st.get("spindle_rpm") or 0) > 0 and (st.get("wpos_z") or 0) < 0:
+            self.seen_contact = True
+
+    def stopped_line(self, st):
+        """Only for a status read *after* the firmware confirmed the file closed on abort."""
+        if (not st or st.get("state") not in ("Idle", "Pause", "Tool") or st.get("halt_code")
+                or st.get("model") not in (3, 4) or st.get("feed") != 0
+                or st.get("functions") is None or st["functions"] & 4):
+            return None
+        self.observe(st)
+        line = st.get("played_lines")
+        if st["state"] == "Tool":
+            # At an M6 the running line can be zero, absent or left at the last feed.
+            # Only a unique prompt in this playback can bound what ran before the wait.
+            prompt = self.prompts.get(st.get("target_tool"))
+            if (not prompt or st.get("tool") != prompt[0] or st.get("spindle_rpm") != 0
+                    or (line is not None and line < 0)):
+                return None
+            line = prompt[1]
+        elif not line or line < 0:
+            return None
+        if line < self.seen_line or (line < self.first and self.seen_contact):
+            return None
+        return line
+
+    def through(self, line):
+        """Recompute only this run's contribution. Never subtract cells shared with an older cut."""
+        if line < self.first:
+            return self.previous
+        if line >= self.last:
+            return self.protected
+        replay = Sim(*self.initial)
+        replay.run(self.text, through_line=line)
+        return self.previous.merged(replay.cuts)
 
 
 # ---------------------------------------------------------------------- console lines

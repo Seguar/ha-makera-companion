@@ -34,6 +34,16 @@ included, which is what the integration's monitor follows), `H:halt_reason`, `O:
 the auto-leveling grid. A single byte `0x18` (Ctrl-X, frame type `A1`) halts the machine at once
 (Alarm, halt reason 1, "manual"); `$X` clears that.
 
+For board history, the meaning of `P` depends on when it is read. In the Z1 firmware
+(`Player.cpp`, `abort_command` and `on_get_public_data`), a running poll can report the
+current feed block or the last such block. The percentage counts bytes read ahead. An
+`abort` waits for queued blocks to drain, snapshots the line count, closes playback and
+exposes that snapshot for three progress reads. HA sends `abort` first. For a guarded
+playback it checks `progress` for "Not currently playing" before using the next `?` reply.
+At a manual tool wait the same reads already precede ending the wait. A unique matching
+tool prompt can locate the stop even without `P`. A live poll alone cannot release any
+part of a reserved path.
+
 Console lines used by the integration (all from a fixed list):
 
 | Line | Effect |

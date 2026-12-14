@@ -121,6 +121,8 @@ class Controls:
 
         async def seq(s):
             st = await s.status()
+            if self.hub.manual:
+                self.hub.manual.guard.observe(st)
             rpm = int((st or {}).get("spindle_target") or (st or {}).get("spindle_rpm") or 0)
             self.paused_rpm = rpm if MIN_RPM <= rpm <= MAX_RPM else None
             await s.command("suspend")
@@ -145,6 +147,8 @@ class Controls:
 
         async def seq(s):
             st = await s.status() or {}
+            if self.hub.manual:
+                self.hub.manual.guard.observe(st)
             rpm = int(st.get("spindle_target") or st.get("spindle_rpm") or 0)
             self.paused_rpm = rpm if not in_tool and MIN_RPM <= rpm <= MAX_RPM else None
             await s.command("suspend")
@@ -235,13 +239,22 @@ class Controls:
         if not self.can("stop"):
             raise HomeAssistantError("Makera: no job to stop")
         in_tool = self.hub.tracker.state == "Tool" or self.hold_in_tool
+        guard = self.hub.manual.guard if self.hub.manual else None
+        run = guard.pending if guard else None
 
         async def seq(s):
             await s.command("abort")
             if in_tool:
                 return await self._end_tool_wait(s)
-            return None
-        ended = await self._do(seq)
+            # No extra traffic before abort. Only a guarded playback needs a final snapshot.
+            if run and run is guard.pending:
+                try:
+                    if await s.not_playing():
+                        return None, await s.status()
+                except (OSError, asyncio.TimeoutError, PermissionError) as err:
+                    _LOGGER.debug("could not read final playback position: %s", err)
+            return None, None
+        ended, status = await self._do(seq)
         self.hub.tracker.hold(0.0)
         if ended is not False:             # not left waiting in Tool
             self.hub.tracker.end_soon()
@@ -250,6 +263,8 @@ class Controls:
         self.hold_in_tool = False
         _LOGGER.info("abort sent%s", "" if ended is None else
                      " and the tool wait ended (M490.2)" if ended else ", the machine still waits for a tool")
+        if run and status:
+            await guard.stopped(run, status)
 
     # On a manual tool changer 'abort' closes the file but leaves the tool wait (state Tool) in
     # place; Studio's Stop is an emergency stop (Ctrl-X -> Alarm -> Unlock) instead. Here the wait
@@ -262,13 +277,13 @@ class Controls:
                 break
         else:
             _LOGGER.warning("abort: the file still plays, the tool wait is left as it is")
-            return False
+            return False, None
         st = await s.status() or {}
         if st.get("state") != "Tool" or st.get("functions") is None or st["functions"] & 4:
-            return False
+            return False, st
         await s._send(CONFIRM_TOOL)
         await asyncio.sleep(0.2)
-        return True
+        return True, st
 
     # The firmware applies an M-code a moment after it arrives, so a diagnose read in the same
     # instant still shows the old state. Show the commanded state at once, then confirm.

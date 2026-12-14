@@ -229,7 +229,9 @@ def parse_status(line: str):
             if len(v) >= 3 and v[2] is not None:
                 out["target_tool"] = _int(v[2]) if v[2].is_integer() else None
         elif key == "P" and len(v) >= 3:
-            out["played_lines"] = _int(v[0])
+            # A fractional counter cannot identify a file line for a stopped playback.
+            if v[0] is not None and v[0].is_integer() and v[0] >= 0:
+                out["played_lines"] = int(v[0])
             out["progress"] = v[1]
             out["file_elapsed_s"] = v[2]
         elif key == "H" and v and v[0] is not None and abs(v[0]) < 1000:

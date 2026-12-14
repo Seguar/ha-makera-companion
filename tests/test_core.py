@@ -55,6 +55,8 @@ class Protocol(unittest.TestCase):
         self.assertEqual((s["spindle_rpm"], s["spindle_temp"], s["power_temp"]), (12000.0, 38.5, 41.0))
         self.assertEqual((s["tool"], s["tool_offset"], s["target_tool"]), (3, -12.345, 4))
         self.assertEqual((s["played_lines"], s["progress"], s["file_elapsed_s"]), (1234, 42.0, 600.0))
+        for bad in ("3.9", "nan", "-1"):
+            self.assertNotIn("played_lines", P.parse_status(f"<Idle|P:{bad},45,100>"))
         self.assertEqual(s["halt_reason"], "cover open")
         s = P.parse_status("<Idle|F:0.0,1000.0,100.0|S:0.0,0.0,100.0,0,0,0,0,0|T:1,0.000,1>")
         self.assertNotIn("spindle_temp", s)

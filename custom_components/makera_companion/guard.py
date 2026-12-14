@@ -13,7 +13,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import DOMAIN
-from .motion import (Board, Cuts, Model, MotionError, Sim, top_line, xy_line, z_feed_line, z_rapid_line)
+from .jobs import RESTART_S
+from .motion import (Board, CutRun, Cuts, Model, MotionError, Sim, top_line, xy_line, z_feed_line, z_rapid_line)
 
 _LOGGER = logging.getLogger(__name__)
 MODEL_FILE = "machine.json"
@@ -26,6 +27,8 @@ class Guard:
     def __init__(self, hub, controls):
         self.hub, self.controls = hub, controls
         self.cuts = Cuts()
+        self.pending = None          # checked playback whose unplayed tail could still be released
+        self.play_at = 0.0
         self.board = None            # {"name", "rect": [x0, y0, x1, y1] machine X/Y, "set_at"}
         self.active = False          # machine.json was found at the last check
         self.last_refusal = None     # {"at", "action", "reason"}
@@ -72,16 +75,65 @@ class Guard:
         wco = (mpos[0] - status["wpos_x"], mpos[1] - status["wpos_y"])
         return Board.at_origin(wco, model.board_size, name="default at G54 0,0")
 
-    def snapshot(self):
-        if not self.board and not self.cuts.rows:
-            return None
-        return {**(self.board or {}), "cuts": self.cuts.snapshot()}
+    @property
+    def protected(self):
+        return self.pending.protected if self.pending else self.cuts
 
-    def record(self, sim):
-        self.cuts = self.cuts.merged(sim.cuts)
-        self.hub.save_soon()
+    def snapshot(self):
+        # Keep the existing format. If HA loses a playback, protect the whole uncertain path.
+        if not self.board and not self.protected.rows:
+            return None
+        return {**(self.board or {}), "cuts": self.protected.snapshot()}
+
+    def finish(self):
+        """Completed or lost playback. Never apply a future Stop to this reservation."""
+        if self.pending:
+            self.cuts = self.pending.protected
+            self.pending = None
+
+    def reserve(self, name, text, sim):
+        self.finish()
+        if sim and sim.cuts.rows:
+            self.pending = CutRun(name, text, sim)
+            self.play_at = time.time()
+            self.hub.save_soon()
+
+    def on_beacon(self, now):
+        # Very short files can finish before the tracker's start threshold. Such a file
+        # has no "finished" event, so retire it after a quiet gap between programs.
+        t = self.hub.tracker
+        if (self.pending and not t.job_active and t.quiet_since is not None
+                and now - max(t.quiet_since, self.play_at) >= RESTART_S):
+            self.finish()
+
+    def observe(self, status):
+        if self.pending:
+            self.pending.observe(status)
+
+    async def stopped(self, run, status):
+        """A confirmed abort may release the unplayed part of this file only."""
+        if not run or run is not self.pending:
+            return
+        self.finish()
+        line = run.stopped_line(status)
+        if line is None:
+            _LOGGER.warning("no reliable stop line for %s, keeping its full cut area protected", run.name)
+            return
+        if line >= run.last:
+            return
+        try:
+            cuts = (run.previous if line < run.first else
+                    await self.hub.hass.async_add_executor_job(run.through, line))
+        except Exception:  # noqa: BLE001 - bookkeeping must not fail Stop
+            _LOGGER.exception("could not replay %s through line %d, keeping its full cut area", run.name, line)
+            return
+        if self.protected is run.protected and not self.hub.stopped:
+            self.cuts = cuts
+            self.hub.save_soon()
+            _LOGGER.info("stopped %s at line %d, retained cuts through that line only", run.name, line)
 
     def restore(self, saved):
+        self.pending = None
         if isinstance(saved, dict):
             self.cuts = Cuts(saved.get("cuts", []))
         if (isinstance(saved, dict) and isinstance(saved.get("name"), str)
@@ -150,7 +202,7 @@ class Guard:
     def check_program(self, model, status, gcode, level_area=None, level_height=5.0, overlap=False):
         """Raises MotionError (its .sim has the moves up to the refusal). Runs in an executor
         (long files). Returns run()'s result with "sim" for the picture."""
-        sim = Sim(model, self.board_for(model, status), status, level_area, level_height, self.cuts, overlap)
+        sim = Sim(model, self.board_for(model, status), status, level_area, level_height, self.protected, overlap)
         sim.trace = []
         res = sim.run(gcode)
         res["sim"] = sim
@@ -185,6 +237,7 @@ class Guard:
             raise HomeAssistantError("Makera: the machine's position is unknown")
         wco = (mpos[0] - status["wpos_x"], mpos[1] - status["wpos_y"])
         board = Board.at_origin(wco, size, x, y, name)
+        self.finish()
         if clear or not self.board or self.board["name"] != name:
             self.cuts = Cuts()
         self.board = {"name": str(name)[:64], "rect": board.as_list(), "set_at": time.time()}

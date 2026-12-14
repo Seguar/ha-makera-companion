@@ -309,12 +309,17 @@ class MakeraHub:
             self.manual.tool_check.clear()
             if state == "Alarm":
                 self.manual.cancel_start()
+                self.manual.guard.finish()
         if not self.tracker.online(now):
             if self.manual:
                 self.manual.disconnected()
             self._online_since = now               # first beacon of an online spell
         events = self.tracker.beacon(state, now)
+        if self.manual:
+            self.manual.guard.on_beacon(now)
         if self.heightmap and self.tracker.program_restarted(prev, state, was_active):
+            if self.manual:
+                self.manual.guard.finish()
             _LOGGER.info("%s: program restarted inside the job: reading the height map again", self.name)
             self.heightmap.on_event("started")      # as at a job start, before its tool_change
         if state != prev:
@@ -364,6 +369,7 @@ class MakeraHub:
             return
         if self.manual:
             self.manual.tool_check.observe(parsed)
+            self.manual.guard.observe(parsed)
         if parsed and parsed.get("progress") and parsed.get("file_elapsed_s") and self.tracker.job_active:
             p, el = parsed["progress"], parsed["file_elapsed_s"]
             if 0 < p < 100:
@@ -431,6 +437,8 @@ class MakeraHub:
             _LOGGER.info("%s: job event %s %s", self.name, etype, attrs)
             async_dispatcher_send(self.hass, self.signal_event, etype, attrs)
             if etype in ("finished", "lost"):
+                if self.manual:
+                    self.manual.guard.finish()
                 self.status = None          # job values (progress, ETA, wanted tool) end with the job
             if self.timelapse:
                 self.timelapse.on_event(etype, data)

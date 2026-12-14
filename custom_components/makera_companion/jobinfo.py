@@ -42,6 +42,10 @@ class JobInfo:
 
     def set_file(self, path):
         """The file is known (started from HA, or read with 'progress')."""
+        if self.hub.manual:
+            guard = self.hub.manual.guard
+            if guard.pending and guard.pending.name != os.path.basename(path):
+                guard.finish()
         if path != self.file:
             if self.hub.manual and self.hub.tracker.state == "Tool":
                 self.hub.manual.tool_check.clear()
@@ -255,6 +259,7 @@ class JobInfo:
             st = await self._session(lambda s: s.status())
             if self.hub.manual:
                 self.hub.manual.tool_check.observe(st)
+                self.hub.manual.guard.observe(st)
             if st and isinstance(st.get("target_tool"), int) and st["target_tool"] >= 0:
                 self.wanted = st["target_tool"]
                 if self.wanted == PROBE_TOOL:

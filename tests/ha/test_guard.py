@@ -8,10 +8,12 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.makera_companion import client as CL
+from custom_components.makera_companion import controls as CT
 from custom_components.makera_companion import guard as G
 
 from test_controls import beacons
 from test_jobsteps import _idle, call, machine  # noqa: F401  (fixture)
+from test_manual import setup
 
 WCO, ZOFF = (-189.74, -194.23), -60.0
 MODEL = {"safe_top_mz": -4.0, "keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}]}
@@ -326,6 +328,121 @@ async def test_cut_history(hass, machine, tmp_path, model_file):
         assert guard.cuts.rows
         await svc(hass, "set_board", name="two")
         assert not guard.cuts.rows
+        await hass.async_block_till_done()
+
+
+# The first below-zero feed follows the probe, tool prompt, spin-up and an air pass.
+LADDER = ("G90 G21\nG0 Z5\nM5\nT6M6\nM3 S12000\nG0 X20 Y20\nG1 Z0 F60\nG1 X21\n"
+          "\nG1 Z-0.02\nG1 X22\nG0 Z5\nG0 X60 Y60\nG1 Z-0.04\nG1 X61\nG0 Z5\nM5\nM30\n")
+
+
+async def start_ladder(hass, machine, tmp_path, run_s=35):
+    park(machine)
+    machine.tool = "0,0.0,-1"
+    _, hub = await setup(hass, machine, operator_tool_check=False)
+    beacons(hub, "Idle", 1, time.time())
+    hub.heightmap.on_event = lambda event: None  # trigger the hold explicitly, without an SD or grid fetch
+    hub.monitor.on_state = lambda state: None
+    hub.manual.guard._draw = lambda *args: (None, None)
+    hub.monitor.cache_dir = str(tmp_path / "gcode")
+    await svc(hass, "set_board", name="coupon")
+    await call(hass, "upload_file", content=LADDER, name="board.cnc")
+    await svc(hass, "start_job", name="board.cnc", points_x=9, points_y=5)
+    machine.state = "Run"
+    beacons(hub, "Run", run_s, time.time())
+    return hub
+
+
+@pytest.mark.parametrize("progress", ["|P:4,30,180", ""])
+async def test_stop_at_gated_first_tool_allows_retry(hass, machine, tmp_path, model_file, progress):
+    with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(CT, "ABORT_CHECK_S", 0.01):
+        hub = await start_ladder(hass, machine, tmp_path)
+        machine.state, machine.tool = "Tool", "0,0.0,6"
+        machine.pos += progress
+        beacons(hub, "Tool", 1, time.time() + 36)
+        assert await hub.controls.hold_for_map() and hub.controls.hold_in_tool
+        await hub.controls.stop_job()
+        assert "abort" in machine.lines and machine.lines[-1] == "M490.2"
+        machine.state, machine.tool = "Idle", "0,0.0,-1"
+        park(machine)
+        beacons(hub, "Idle", 1, time.time() + 38)
+        assert not hub.tracker.job_active
+        assert (await svc(hass, "check_job", name="board.cnc"))["passed"]
+        guard = hub.manual.guard
+        assert guard.board["name"] == "coupon" and not guard.snapshot()["cuts"]
+        await svc(hass, "start_job", name="board.cnc", points_x=9, points_y=5)
+        assert machine.lines.count("play /sd/gcodes/board.cnc") == 2
+        await hass.async_block_till_done()
+
+
+async def test_partial_stop_keeps_only_played_cuts(hass, machine, tmp_path, model_file):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        hub = await start_ladder(hass, machine, tmp_path)
+        guard = hub.manual.guard
+        assert not guard.cuts.rows and guard.protected.rows
+        hub.set_status(dict(state="Run", tool=6, played_lines=10, wpos_z=-0.02, spindle_rpm=12000))
+        # The line at file closure can be later than the last poll. Percent includes lookahead.
+        machine.state, machine.tool = "Idle", "6,0,-1"
+        machine.pos += "|P:11,100,201"
+        await hub.controls.stop_job()
+        sent = machine.sent()
+        assert sent[sent.index("abort"):][:3] == ["abort", "progress", "?"]
+        beacons(hub, "Idle", 1, time.time() + 36)
+        assert guard.cuts.rows and guard.pending is None
+        saved = json.loads(json.dumps(hub._store_data()["board"]))
+        guard.restore(saved)
+        park(machine)
+        for x, y, passed in ((21, 20, False), (60, 60, True)):
+            cut = f"T6M6\nM3 S12000\nG0 X{x} Y{y}\nG1 Z-0.05\nG1 X{x+1}\nG0 Z5\nM5\nM30\n"
+            await call(hass, "upload_file", content=cut, name="test.cnc")
+            result = await svc(hass, "check_job", name="test.cnc")
+            assert result["passed"] is passed
+            if not passed:
+                assert "overlaps" in result["reason"]
+        assert guard.snapshot() == saved
+
+
+@pytest.mark.parametrize("case", ["still_playing", "no_line", "older_line", "lost", "other_file", "finished"])
+async def test_uncertain_stop_keeps_protection(hass, machine, tmp_path, model_file, case):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        hub = await start_ladder(hass, machine, tmp_path)
+        guard = hub.manual.guard
+        saved = guard.snapshot()
+        assert saved["cuts"]
+        if case == "lost":
+            hub.manual.disconnected()
+        if case == "other_file":
+            hub.jobinfo.set_file("/sd/gcodes/other.cnc")
+        if case == "finished":
+            hub.tracker.end_soon()
+            beacons(hub, "Idle", 1, time.time() + 36)
+            assert guard.pending is None and guard.cuts.rows
+        else:
+            if case == "older_line":
+                hub.set_status(dict(state="Run", played_lines=11))
+            machine.abort_works = case != "still_playing"
+            machine.state = "Idle"
+            if case != "no_line":
+                machine.pos += "|P:3,10,120"
+            await hub.controls.stop_job()
+            beacons(hub, "Idle", 1, time.time() + 36)
+        assert guard.snapshot() == saved and guard.pending is None
+        await hass.async_block_till_done()
+
+
+async def test_later_stop_cannot_trim_short_job(hass, machine, tmp_path, model_file):
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        hub = await start_ladder(hass, machine, tmp_path, run_s=5)
+        guard = hub.manual.guard
+        saved = guard.snapshot()
+        assert saved["cuts"] and not hub.tracker.job_active
+        t = beacons(hub, "Idle", 25, time.time() + 5)
+        assert not guard.pending and guard.cuts.rows
+        beacons(hub, "Run", 35, t)
+        machine.state = "Idle"
+        machine.pos += "|P:2,12,40"
+        await hub.controls.stop_job()
+        assert guard.snapshot() == saved
         await hass.async_block_till_done()
 
 

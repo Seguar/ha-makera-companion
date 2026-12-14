@@ -199,6 +199,69 @@ class CutHistory(unittest.TestCase):
             self.simulate("G0 X15 Y10\nG1 Z-1", arc.cuts)
 
 
+class StoppedPlayback(unittest.TestCase):
+    IDLE = dict(state="Idle", model=4, functions=1, spindle_rpm=0, feed=0, tool=6)
+    TOOL = dict(IDLE, state="Tool", tool=0, target_tool=6)
+    FILE = ("G90\nG0 X10 Y10\nT6M6\nG0 Z1\nM3 S12000\nG1 Z0\nG1 X12\n\n"
+            "G1 Z-0.2\nG1 X17\nG2 X21 Y10 I2 J0\nG0 Z5\nM5\nT7M6\n"
+            "G0 X35 Y35\nG0 Z1\nM3 S12000\nG1 X45 Z-1\nG0 Z5\nM5\nM30\n")
+
+    def playback(self, text=FILE, previous=None):
+        sim = M.Sim(MODEL, BOARD, OVER_BOARD, AREA, previous=previous, overlap=True)
+        sim.run(text)
+        return M.CutRun("sample.cnc", text, sim)
+
+    def test_leveling_and_tool_wait_without_live_progress(self):
+        run = self.playback()
+        self.assertEqual((run.first, run.last), (9, 18))
+        self.assertEqual(run.stopped_line(dict(self.TOOL, tool=5, target_tool=0)), 0)
+        self.assertEqual(run.stopped_line(dict(self.TOOL, played_lines=0)), 3)
+        self.assertFalse(run.through(3).rows)
+        self.assertEqual(run.stopped_line(dict(self.TOOL, tool=6, target_tool=7)), 14)
+        self.assertEqual(run.through(14).rows, run.through(11).rows)
+        self.assertNotEqual(run.through(14).rows, run.protected.rows)
+
+    def test_replay_through_each_line(self):
+        # Includes an empty line, an air feed at exactly Z0, a plunge, an arc and a ramp.
+        text = self.FILE.replace("\n", "\r\n")
+        run = self.playback(text)
+        for n in range(1, len(text.splitlines()) + 1):
+            with self.subTest(n=n):
+                line = run.stopped_line(dict(self.IDLE, played_lines=n, progress=100))
+                self.assertEqual(line, n)
+                prefix = M.Sim(MODEL, BOARD, OVER_BOARD, AREA)
+                prefix.run("\n".join(text.splitlines()[:n]))
+                self.assertEqual(run.through(line).rows, prefix.cuts.rows)
+
+    def test_overlap_and_tool_width_survive_replay(self):
+        previous = M.Cuts()
+        previous.stamp(WCO[0] + 12, WCO[1] + 10, 0.1, None)
+        previous.stamp(WCO[0] + 80, WCO[1] + 75, 0.5, None)
+        original = previous.snapshot()
+        run = self.playback(self.FILE + "(T6: flat 2 mm)\n", previous)
+        self.assertEqual(run.through(8).snapshot(), original)
+        expected = self.playback("(T6: flat 2 mm)\n" + "\n".join(self.FILE.splitlines()[:10]), previous)
+        self.assertEqual(run.through(10).rows, expected.protected.rows)
+        self.assertEqual(previous.snapshot(), original)
+
+    def test_no_release_on_uncertain_or_contradictory_stop(self):
+        for st in (None, self.IDLE, dict(self.IDLE, played_lines=0), dict(self.IDLE, played_lines=-1),
+                   dict(self.IDLE, state="Alarm", played_lines=3), dict(self.IDLE, state="Run", played_lines=3),
+                   dict(self.TOOL, target_tool=9), dict(self.TOOL, functions=5), dict(self.TOOL, spindle_rpm=500),
+                   dict(self.TOOL, tool=1), dict(self.TOOL, played_lines=11)):
+            with self.subTest(st=st):
+                self.assertIsNone(self.playback().stopped_line(st))
+        run = self.playback()
+        run.observe(dict(state="Run", spindle_rpm=12000, wpos_z=-0.05))
+        self.assertIsNone(run.stopped_line(self.TOOL))
+        run = self.playback()
+        run.observe(dict(state="Run", played_lines=10))
+        self.assertIsNone(run.stopped_line(dict(self.IDLE, played_lines=9)))
+        self.assertIsNone(run.stopped_line(self.TOOL))
+        repeated = self.playback(self.FILE.replace("M30", "T6M6\nM30"))
+        self.assertIsNone(repeated.stopped_line(self.TOOL))
+
+
 class Obstacles(unittest.TestCase):
     clamp = dict(name="clamp", x0=WCO[0]+105, y0=WCO[1]+74, x1=WCO[0]+106, y1=WCO[1]+76, top_mz=-55)
     model = M.Model(dict(obstacles=[clamp], off_board="clear"))
