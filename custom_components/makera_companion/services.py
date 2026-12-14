@@ -34,7 +34,10 @@ SCHEMAS = {
                              vol.Optional("width"): vol.All(vol.Coerce(float), vol.Range(min=1, max=400)),
                              vol.Optional("height"): vol.All(vol.Coerce(float), vol.Range(min=1, max=400)),
                              vol.Optional("x", default=0.0): vol.Coerce(float),
-                             vol.Optional("y", default=0.0): vol.Coerce(float)}),
+                             vol.Optional("y", default=0.0): vol.Coerce(float),
+                             vol.Optional("material"): vol.All(cv.string, vol.Length(min=1, max=64)),
+                             vol.Optional("thickness"): vol.All(vol.Coerce(float), vol.Range(min=0.05, max=100)),
+                             vol.Optional("copper"): vol.All(vol.Coerce(float), vol.Range(min=1, max=500))}),
     "safe_move_to": vol.Schema({**BASE, vol.Required("x"): vol.All(vol.Coerce(float), vol.Range(min=-400, max=400)),
                                 vol.Required("y"): vol.All(vol.Coerce(float), vol.Range(min=-400, max=400)),
                                 vol.Optional("z_above_work", default=5.0): vol.All(vol.Coerce(float),
@@ -42,6 +45,7 @@ SCHEMAS = {
     "safe_lower": vol.Schema({**BASE, vol.Required("z"): vol.All(vol.Coerce(float), vol.Range(min=-10, max=50)),
                               vol.Optional("step"): vol.All(vol.Coerce(float), vol.Range(min=0.001, max=10)),
                               vol.Optional("feed", default=50.0): vol.All(vol.Coerce(float), vol.Range(min=1, max=999))}),
+    "scan_board": vol.Schema({**BASE, vol.Optional("views", default=3): vol.All(vol.Coerce(int), vol.Range(min=1, max=5))}),
 }
 
 
@@ -87,7 +91,8 @@ async def _confirm(call):
 async def _board(call):
     d = call.data
     return await _manual(call.hass, call).set_board(d["name"], d.get("width"), d.get("height"), d["x"], d["y"],
-                                                    d["clear"])
+                                                    d["clear"], d.get("material"), d.get("thickness"),
+                                                    d.get("copper"))
 
 
 async def _move(call):
@@ -100,6 +105,10 @@ async def _lower(call):
     return await _manual(call.hass, call).safe_lower(d["z"], d.get("step"), d["feed"])
 
 
+async def _scan(call):
+    return await _manual(call.hass, call).scan_board(call.data["views"])
+
+
 def async_register(hass: HomeAssistant):
     hass.services.async_register(DOMAIN, "upload_file", _upload, SCHEMAS["upload_file"],
                                  supports_response=SupportsResponse.OPTIONAL)
@@ -107,5 +116,6 @@ def async_register(hass: HomeAssistant):
     hass.services.async_register(DOMAIN, "start_job", _start, SCHEMAS["start_job"],
                                  supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "confirm_tool_change", _confirm, SCHEMAS["confirm_tool_change"])
-    for name, fn in (("check_job", _check), ("set_board", _board), ("safe_move_to", _move), ("safe_lower", _lower)):
+    for name, fn in (("check_job", _check), ("set_board", _board), ("safe_move_to", _move), ("safe_lower", _lower),
+                     ("scan_board", _scan)):
         hass.services.async_register(DOMAIN, name, fn, SCHEMAS[name], supports_response=SupportsResponse.OPTIONAL)

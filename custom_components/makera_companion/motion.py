@@ -29,6 +29,7 @@ DEFAULTS = {
     "rapid_min_work_z": 1.0,    # no G0 ends lower than this over the board
     "max_depth_mm": 3.0,        # nothing below work Z -max_depth
     "max_lower_feed": 300.0,    # safe_lower feed limit (mm/min)
+    "camera": None,             # board scan: {"h": 9 numbers, "size": [w, h], "y_range": [lo, hi]}
 }
 ALLOWED_G = {0, 1, 2, 3, 4, 17, 21, 28, 40, 49, 53, 54, 61, 64, 80, 90, 94}
 # Firmware motion that is not modelled (probing, ATC, leveling, rotation, relative / inch / offsets).
@@ -91,6 +92,9 @@ class Model:
         self.max_lower_feed = float(d["max_lower_feed"])
         if min(self.board_size) <= 0 or self.max_depth < 0 or self.travel_min < 0 or self.rapid_min < 0:
             raise ValueError("board size, depths and heights must be positive")
+        self.camera = d["camera"]            # checked by boardscan.Calib when a scan is asked for
+        if self.camera is not None and not (isinstance(self.camera, dict) and "h" in self.camera):
+            raise ValueError("camera must be an object with the matrix h")
 
     @classmethod
     def from_json(cls, text):
@@ -625,10 +629,20 @@ class CutRun:
 
 
 # ---------------------------------------------------------------------- console lines
-# The only motion lines this integration sends (safe_move_to / safe_lower). Exact formats, so
+# The only motion lines this integration sends (safe_move_to / safe_lower / scan_board). Exact formats, so
 # the client's allow-list can match them.
 def top_line(model):
     return f"G53 G0 Z{model.clearance_z:.3f}"
+
+
+def machine_z_line(z):
+    """The head to a machine Z (board scan: a little under the clearance Z)."""
+    return f"G53 G0 Z{z:.3f}"
+
+
+def bed_y_line(y):
+    """The bed to a machine Y, nothing else moves (board scan, with the head at the top)."""
+    return f"G53 G0 Y{y:.3f}"
 
 
 def xy_line(x, y):

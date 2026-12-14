@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from homeassistant.components.image import ImageEntity
 
-from .entities import HEIGHT_MAP_IMAGE, MONITOR_IMAGE, MOTION_CHECK_IMAGE
+from .entities import BOARD_RECORD_IMAGE, HEIGHT_MAP_IMAGE, MONITOR_IMAGE, MOTION_CHECK_IMAGE
 from .entity import MakeraEntity
 
 
@@ -15,7 +15,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
     if hub.monitor:
         async_add_entities([MakeraMonitorImage(hass, hub, *MONITOR_IMAGE)])
     if hub.manual:
-        async_add_entities([MakeraMotionCheckImage(hass, hub, *MOTION_CHECK_IMAGE)])
+        async_add_entities([MakeraMotionCheckImage(hass, hub, *MOTION_CHECK_IMAGE),
+                            MakeraBoardRecordImage(hass, hub, *BOARD_RECORD_IMAGE)])
 
 
 class MakeraHeightMapImage(MakeraEntity, ImageEntity):
@@ -88,3 +89,30 @@ class MakeraMotionCheckImage(MakeraEntity, ImageEntity):
 
     async def async_image(self):
         return self.hub.manual.guard.png
+
+
+class MakeraBoardRecordImage(MakeraEntity, ImageEntity):
+    """The board that is set: the camera scan of the whole board, the heights probed on it by
+    the jobs, and how it sits compared with its first scan."""
+    _attr_content_type = "image/png"
+    _unrecorded_attributes = frozenset({"rect"})
+
+    def __init__(self, hass, hub, platform, key, name, extra):
+        MakeraEntity.__init__(self, hub, platform, key, name, extra)
+        ImageEntity.__init__(self, hass)
+
+    @property
+    def available(self):
+        return self.hub.board_record.png is not None
+
+    @property
+    def image_last_updated(self):
+        u = self.hub.board_record.updated
+        return datetime.fromtimestamp(u, timezone.utc) if u else None
+
+    @property
+    def extra_state_attributes(self):
+        return self.hub.board_record.doc()
+
+    async def async_image(self):
+        return self.hub.board_record.png

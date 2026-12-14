@@ -3,6 +3,10 @@
 An unofficial Home Assistant integration for the **Makera Z1 / Z1 Pro** desktop CNC. It is not
 made by or affiliated with Makera.
 
+- **Made for vibe CNCing:** an AI agent (Claude Code, or any MCP client) can run a whole job
+  through Home Assistant: upload the G-code, dry-run it, probe and level, start, watch and
+  stop. You fit the tools and keep a hand near the stop button. The guard rails are in the
+  integration, not in the agent's good manners. See [Vibe CNCing](#vibe-cncing).
 - Machine state, jobs, tool changes and alarms, with no connection to the machine (it listens
   to the machine's own network broadcast).
 - The built-in camera, and a timelapse video of every job.
@@ -237,6 +241,9 @@ Notes:
     machine coordinates at the current work origin. Without a record, the default size at
     G54 0,0 is used and its cuts are also saved. A different name starts a fresh record.
     Reusing the current name keeps the cuts unless you give `clear: true`.
+    Optional `material` (text, e.g. `FR4, single-sided`), `thickness` (mm) and `copper` (µm) say
+    what the board is made of. They are kept with the board's name, shown in the motion guard
+    sensor and on the board record, and stay when the same name is set again without them.
   - `safe_move_to` (`x`, `y`, `z_above_work` default 5) goes up to the clearance Z, across to
     work X/Y at the top, and down to work Z `z_above_work` only over the board. Otherwise it
     stays at the top and says so in its response.
@@ -300,6 +307,73 @@ Notes:
   the plain camera. With timelapse source `camera` each timelapse frame is made the same way,
   so the video replays the toolpath and keeps the height map.
 
+- **Board record** (manual control; `image.makera_z1p_board_record`): one picture per board with
+  three views. *Camera*: the whole board from above, put together from camera frames taken at
+  several bed positions, with the board outline and the newest cutting areas. *Heights*: every
+  height the machine probed on the board, as one colour map with contour lines and the probed
+  points (suspicious ones circled). *Relief*: the same surface in 3D with the photo on it, the
+  heights enlarged. Under them, the earlier scans of the same board. The record needs numpy,
+  which the Home Assistant OS and Container images include.
+
+  ![Board record](docs/images/board_record.png)
+
+  - **Heights** come from the jobs. Each height map probed in a job is kept with its place on
+    the bed (the work origin plus the leveling area's corner), so the maps of several jobs on
+    one board add up to one surface. Every map has its own zero, so a map is first moved to
+    agree with what is already there where they overlap (or at their nearest points). A map
+    whose place is not known (the file's cutting area is unknown to Home Assistant) is kept but
+    not drawn. Nothing is sent to the machine for this.
+  - **The scan** is the service `makera_companion.scan_board` (optional `views`, default 3: how
+    many frames show each point). It needs the motion guard, the camera option and a `camera`
+    section in `machine.json`. Only while idle, with no program open, in metric absolute mode
+    (`G21 G90`) and with the bed inside `y_range`. It takes the head to the scan height
+    (`G53 G0 Z...`: 2 mm under the clearance Z where the model has the room, never under the
+    safe top), moves the bed in Y only (`G53 G0 Y...`, inside `y_range`, stops at least 10 mm
+    apart) through the stops the calibration asks for, takes one frame at each and brings the
+    bed back to where it began. The head stays at the scan height.
+    - Before every move the status is read again: Idle, no program playing, still metric, the
+      head still up, no Stop pressed. If any of that fails, or the machine goes to Alarm, or
+      the call is cancelled, nothing more is sent, **also no move back**: the bed stays where
+      it is and the error says so.
+    - A frame is used only when it differs from the frame before the move and equals the one
+      after it (the camera can send an old picture for a while). If the camera does not show
+      the new position or its stream ends, the bed is brought back (with the same checks) and
+      the scan ends with an error.
+    - The scan is reported (`board_scan`, the service's answer) only after the bed is back.
+    - Stop and the emergency stop end the scan within a fraction of a second.
+    - Park or home first, so the head is not in the picture.
+  - **Matching.** The first scan of a board is its reference. Every later scan is compared
+    with it on the edges inside the board outline (pads, cuts, marks; the bed around the board
+    does not count), and the record says how far the board sits from where it was
+    (`shift_x_mm`, `shift_y_mm`, `shift_score`; `moved` from 0.3 mm). Across the camera's view
+    (machine Y) this resolves about 0.1 mm, away from the camera (machine X) about 0.2 mm; a
+    move under 0.3 mm reads smaller than it is. `shift_score` is how much better the best
+    match is than the next best one. Under 0.25 the picture says "comparison uncertain" and
+    `moved` stays false: that is the normal answer for a plain copper blank, and for a blank
+    compared with the same board after milling. The job event `board_scan` carries the same
+    numbers and the picture's path.
+  - **Tracking.** Records are kept per board name in `/config/makera_companion/boards` (the
+    first scan and the newest 7, the newest 40 height maps). `set_board` with `clear: true`,
+    or a board at another place, starts a new record. Without a named board the record is
+    called `default` and belongs to the work origin: a new origin starts a new record. The
+    picture is also written to `<media>/makera_companion/board/<name>-<hash>.png` (its path is
+    the `path` attribute).
+  - **Calibration.** The camera is fixed to the frame and the bed moves in Y under it, so for a
+    flat board `pixel ~ H · (machine X, machine Y − spindle machine Y, 1)` with one 3×3 matrix.
+    Fit it once from a few points whose machine position you know (for example the corners of
+    a board at a known work origin, seen at two or three bed positions) and put it in
+    `machine.json`:
+
+    ```json
+    {"camera": {"h": [h11, h12, h13, h21, h22, h23, h31, h32, 1.0],
+                "size": [640, 480], "y_range": [-171.0, -1.0]}}
+    ```
+
+    `size` is the frame size the matrix was fitted on (a larger frame of the same shape is
+    scaled). `y_range` is the spindle machine-Y range the scan may use; keep it to positions
+    you have tried. The matrix belongs to one surface height: a board much thicker or thinner
+    than the calibrated one appears shifted by a fixed amount.
+
 ## Entities
 
 | Entity | Notes |
@@ -309,7 +383,8 @@ Notes:
 | `sensor.makera_z1p_job_started`, `_job_elapsed`, `_tool_changes` | current job |
 | `sensor.makera_z1p_last_job_duration` | attributes: start, end, result, tool_changes, tool_wait_min |
 | `sensor.makera_z1p_run_hours`, `_last_seen`, `_last_timelapse`, `_ip` | diagnostics; `_last_seen` changes only when the machine comes online (then it is that time) or goes offline (its last beacon) |
-| `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map, motion_refused, z_drift |
+| `event.makera_z1p_job` | started, tool_change, tool_done, alarm, finished, lost, timelapse, height_map, motion_refused, z_drift, board_scan |
+| `image.makera_z1p_board_record` | manual control; attributes: `board`, `material`, `thickness_mm`, `copper_um`, `scans`, `scanned_at`, `covered`, `shift_x_mm`, `shift_y_mm`, `shift_score`, `moved`, `height_maps`, `unplaced_maps`, `points`, `range_mm`, `path`, `scanning` |
 | `camera.makera_z1p_camera` | camera option |
 | `camera.makera_z1p_job_view` | camera + controls options |
 | `button.makera_z1p_pause` / `_resume` / `_stop` / `_estop` | controls; available only when the action fits the state (emergency stop: whenever the machine's address is known and no fresh broadcast reports Alarm) |
@@ -408,6 +483,52 @@ The code identifies a fresh request and is visible to HA users with access to th
 The check covers HA job starts and manual tool acceptance. It cannot intercept Studio, the
 machine's own button, external clients, jogs, manual spindle controls or Resume.
 
+## Vibe CNCing
+
+Vibe CNCing is running the machine the way vibe coding writes software: you say what you want
+made, an AI agent does the steps, and you stay in the loop where a person is needed. On a
+mill the split is clear. The agent is good at the paperwork: turning a design into checked
+G-code, working out where it sits on the stock, reading a height map, following a job for an
+hour and noticing the one number that is off. It cannot clamp the stock, fit a bit or smell
+burning FR4. So the agent drives Home Assistant, and you do the hands-on part when Telegram
+asks for it.
+
+A machine that cuts metal should not depend on a language model being careful. This
+integration is built so that an agent can be wrong without breaking a tool:
+
+- **No free-form G-code.** Every command comes from a fixed list with range-checked numbers.
+  The only way to run arbitrary moves is a file, and a file goes through the checks below.
+- **The live state decides.** Each command that depends on the machine's state reads the
+  status in the same connection and sends nothing if the machine is not where the agent
+  thought it was. A stale picture of the world gives a refusal, not a move.
+- **A dry run before every start.** The motion guard simulates the whole file from the
+  machine's real position against the board, the clamps and the tool sensor. A refusal names
+  the line and the reason and comes with a picture.
+- **The file is the file that was checked.** A start compares the file on the SD card with
+  the copy the checks were made from.
+- **A person answers for the tool.** With operator checks on, the agent can ask for a start
+  or a tool change, but only someone at the machine can confirm the tool that is fitted.
+- **The surface is judged before the first cut.** A noisy height map pauses the job at the
+  tool prompt after probing, never in a cut.
+- **Stop always works.** Pause, Stop and Emergency stop are buttons for you, in Home
+  Assistant and in Telegram, whatever the agent is doing.
+
+The agent gets feedback it can act on, not just success or failure: every refusal is a
+sentence that says what was wrong and what to do; `check_job` answers with the refused line
+or the deepest cut; and there are pictures made for a model with eyes as much as for you:
+the motion check, the monitor, the height map, the job view and the board record
+(`image.makera_z1p_board_record`: the whole board from the camera with every probed height
+on it, its material, and whether it moved since the first scan).
+
+This integration was itself made this way: written by an AI coding agent against the real
+machine, with its owner at the bench. That is why the protocol is written down in
+[`docs/PROTOCOL.md`](docs/PROTOCOL.md) and why the tests run against fake machines that
+answer like the firmware: an agent can change the code and prove the change without touching
+a spindle.
+
+The next two sections are the practical side: the services an agent calls, and one real
+job flow.
+
 ## Running jobs from an AI agent (MCP)
 
 Home Assistant's built-in **Model Context Protocol Server** integration (Settings → Devices &
@@ -425,7 +546,8 @@ the entities like any other state:
 | know what the machine waits for | `sensor.makera_z1p_state`, `_tool_wanted` (e.g. `T2: V-bit 30 deg x 0.1 mm`), `_tool_current`, `_tool_plan` |
 | judge the probing | `sensor.makera_z1p_height_map_range` (attributes `grid`, `noise_mm`, `step_mm`, `noisy`) |
 | check a file's moves before starting it | `makera_companion.check_job` (`name`, `leveling`, optional `overlap`); the picture is `image.makera_z1p_motion_check` |
-| record a board or clear earlier cuts | `makera_companion.set_board` (`name`, optional `width`, `height`, `x`, `y`, `clear`) |
+| record a board or clear earlier cuts | `makera_companion.set_board` (`name`, optional `width`, `height`, `x`, `y`, `clear`, `material`, `thickness`, `copper`) |
+| photograph the whole board and see its heights | `makera_companion.scan_board` (moves the bed in Y with the head up; checks the machine before every move); the picture is `image.makera_z1p_board_record` |
 | move over the work without hitting anything | `makera_companion.safe_move_to`, then `safe_lower` for a touch-off |
 | accept a manual tool change | `makera_companion.confirm_tool_change` while in Tool. With operator checks on, wait for inspection and a separate acceptance. With checks off, the first call accepts the change. |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |
@@ -438,7 +560,9 @@ yourself, and keep *Manual control* off if an agent should only watch.
 
 ## How I use it
 
-My jobs are mostly PCBs (FR4 and Rogers) and test coupons, and the agent does the paperwork:
+My jobs are mostly PCBs (FR4 and Rogers) and test coupons. This is vibe CNCing in practice:
+I describe the board, the agent does the paperwork and watches the job, and I do what needs
+hands:
 
 1. **Design to G-code.** The board comes from KiCad, through a script that writes checked
    isolation, drill and outline files, then Makera Studio's CAM; test coupons are G-code

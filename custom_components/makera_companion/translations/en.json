@@ -227,6 +227,18 @@
           "name": "Y",
           "description": "Work Y of the board's lower-left corner."
         },
+        "material": {
+          "name": "Material",
+          "description": "What the board is made of, e.g. \"FR4, single-sided\" or \"Rogers 4350B\". Kept when the same board is set again without it."
+        },
+        "thickness": {
+          "name": "Thickness",
+          "description": "Board thickness in mm."
+        },
+        "copper": {
+          "name": "Copper",
+          "description": "Copper thickness in µm (35 µm is 1 oz)."
+        },
         "config_entry_id": {
           "name": "Machine",
           "description": "The Makera Companion entry (only needed with more than one machine)."
@@ -270,6 +282,20 @@
         "feed": {
           "name": "Feed",
           "description": "mm/min, at most max_lower_feed (300 by default)."
+        },
+        "config_entry_id": {
+          "name": "Machine",
+          "description": "The Makera Companion entry (only needed with more than one machine)."
+        }
+      }
+    },
+    "scan_board": {
+      "name": "Scan board",
+      "description": "Board record: take the head to the scan height (just under the clearance Z), move the bed in Y under the camera, take a frame at each stop and build one picture of the whole board. The bed returns to where it was. Only while idle with no program open; the machine is checked again before every move, and after anything unexpected nothing more is sent. Needs the motion guard with a camera section in machine.json and the camera option.",
+      "fields": {
+        "views": {
+          "name": "Views",
+          "description": "How many frames show each point of the board (more stops, fewer seams)."
         },
         "config_entry_id": {
           "name": "Machine",

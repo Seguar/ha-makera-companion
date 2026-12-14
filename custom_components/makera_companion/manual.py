@@ -209,9 +209,23 @@ class Manual:
         _LOGGER.info("jog %s%s%s mm (%s)", axis, "-" if sign < 0 else "+", self.step, self.speed)
 
     # ---------------------------------------------------------------- motion guard moves
-    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False):
+    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False, material=None,
+                        thickness=None, copper=None):
         self._check("board")
-        return await self.guard.set_board(name, width, height, x, y, clear)
+        res = await self.guard.set_board(name, width, height, x, y, clear, material, thickness, copper)
+        record = self.hub.board_record
+        if record:
+            try:
+                if clear:
+                    await record.reset(self.guard.board["name"])     # a new blank: its record starts again
+                await record.show()
+            except Exception as err:  # noqa: BLE001 - the board is set; its picture is only a view of it
+                _LOGGER.warning("board record: %s", err)
+        return res
+
+    async def scan_board(self, views=3):
+        """The whole board under the camera, one frame per bed position (boardrecord.py)."""
+        return await self.hub.board_record.scan(views)
 
     async def safe_move_to(self, x, y, z_above_work=5.0):
         self._check("move")

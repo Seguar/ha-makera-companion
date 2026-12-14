@@ -24,13 +24,32 @@ Z0_EPS = 0.01                  # mm below work Z0 that still counts as "at the s
 PICTURES_KEPT = 30
 
 
+STOCK_KEYS = {"material": str, "thickness_mm": (int, float), "copper_um": (int, float)}
+
+
+def stock(d):
+    """What the board is made of, from a stored or given dict: only the known keys, valid values."""
+    out = {}
+    for key, kind in STOCK_KEYS.items():
+        v = d.get(key)
+        if isinstance(v, bool) or not isinstance(v, kind):
+            continue
+        if kind is str:
+            if v.strip():
+                out[key] = v.strip()[:64]
+        elif 0 < v <= 1000:
+            out[key] = round(float(v), 3)
+    return out
+
+
 class Guard:
     def __init__(self, hub, controls):
         self.hub, self.controls = hub, controls
         self.cuts = Cuts()
         self.pending = None          # checked playback whose unplayed tail could still be released
         self.play_at = 0.0
-        self.board = None            # {"name", "rect": [x0, y0, x1, y1] machine X/Y, "set_at"}
+        self.board = None            # {"name", "rect": [x0, y0, x1, y1] machine X/Y, "set_at"} and what it
+                                     # is made of: "material", "thickness_mm", "copper_um" (each optional)
         self.active = False          # machine.json was found at the last check
         self.last_refusal = None     # {"at", "action", "reason"}
         self.png = None              # the last motion check picture
@@ -141,7 +160,7 @@ class Guard:
                 and isinstance(saved.get("rect"), list) and len(saved["rect"]) == 4
                 and all(isinstance(v, (int, float)) and abs(v) <= SIZE_LIMIT for v in saved["rect"])):
             self.board = {"name": saved["name"][:64], "rect": [float(v) for v in saved["rect"]],
-                          "set_at": saved.get("set_at")}
+                          "set_at": saved.get("set_at"), **stock(saved)}
 
     def doc(self):
         return {"motion_guard": "on" if self.active else "off",
@@ -233,7 +252,8 @@ class Guard:
                            "would be pushed into the board", None, None)
 
     # ---------------------------------------------------------------- set_board
-    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False):
+    async def set_board(self, name, width=None, height=None, x=0.0, y=0.0, clear=False, material=None,
+                        thickness=None, copper=None):
         model = await self.model()
         if model is None:
             raise HomeAssistantError(f"Makera: the motion guard is off (no {DOMAIN}/{MODEL_FILE})")
@@ -251,14 +271,18 @@ class Guard:
         wco = (mpos[0] - status["wpos_x"], mpos[1] - status["wpos_y"])
         board = Board.at_origin(wco, size, x, y, name)
         self.finish()
-        if clear or not self.board or self.board["name"] != name:
+        same = bool(self.board) and self.board["name"] == str(name)[:64]
+        if clear or not same:
             self.cuts = Cuts()
-        self.board = {"name": str(name)[:64], "rect": board.as_list(), "set_at": time.time()}
+        # the material stays when the same board is set again without it
+        made_of = {**(stock(self.board) if same else {}),
+                   **stock({"material": material, "thickness_mm": thickness, "copper_um": copper})}
+        self.board = {"name": str(name)[:64], "rect": board.as_list(), "set_at": time.time(), **made_of}
         self.hub.save_soon()
         self.hub.notify()
         _LOGGER.info("board %s: machine X %.3f..%.3f Y %.3f..%.3f", name, *board.as_list()[::2],
                      *board.as_list()[1::2])
-        return {"name": self.board["name"], "machine_rect": self.board["rect"]}
+        return {"name": self.board["name"], "machine_rect": self.board["rect"], **made_of}
 
     # ---------------------------------------------------------------- safe moves
     async def safe_move_to(self, x, y, z_above_work=5.0):

@@ -20,6 +20,7 @@ from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MA
 from .jobs import BUSY, QUIET, Tracker
 from .zlog import ZLog
 from .protocol import CONTROL_PORT, UDP_PORT, family, parse_beacon
+from .boardrecord import BoardRecord
 from .controls import Controls
 from .manual import Manual
 from .jobinfo import JobInfo
@@ -101,6 +102,8 @@ class MakeraHub:
         self.heightmap = HeightMap(self, media_root(hass)) if self.controls else None
         self.monitor = Monitor(self, hass.config.path(DOMAIN, "gcode")) if self.controls else None
         self.camera_feed = None
+        self.board_record = (BoardRecord(self, hass.config.path(DOMAIN, "boards"), media_root(hass))
+                             if self.manual else None)
         self.tier2_enabled = bool(opts[CONF_TIER2])
         self.tier2 = (Tier2Poller(self, float(opts[CONF_TIER2_JOB_S]), float(opts[CONF_TIER2_IDLE_S]))
                       if self.tier2_enabled else None)
@@ -182,6 +185,8 @@ class MakeraHub:
             self.timelapse.on_event("started")      # job resumed after a restart: new frame set
         if self.heightmap:
             self.heightmap.start()
+        if self.board_record:
+            self.hass.async_create_task(self.board_record.start(), eager_start=False)
         if self.jobinfo and self.tracker.job_active and not self.jobinfo.file:
             self.jobinfo.on_event("started")        # job running since before a restart
         elif self.monitor and self.jobinfo and self.jobinfo.file:
@@ -257,6 +262,8 @@ class MakeraHub:
         if self.stopped:
             return
         if announce:
+            if self.board_record:
+                self.board_record.on_height_map(info)
             if not info.get("noisy"):
                 self._announce_map(info, None)
             elif not self.map_gate_enabled():
@@ -266,6 +273,15 @@ class MakeraHub:
             else:
                 self.hass.async_create_task(self._gate(info))   # the event follows the hold attempt
         self._push(time.time(), force=True)
+
+    @callback
+    def board_scanned(self, info):
+        if self.stopped:
+            return
+        attrs = {k: info.get(k) for k in ("board", "covered", "shift_x_mm", "shift_y_mm", "shift_score", "moved",
+                                          "height_maps", "path")}
+        _LOGGER.info("%s: job event board_scan %s", self.name, attrs)
+        async_dispatcher_send(self.hass, self.signal_event, "board_scan", attrs)
 
     def map_gate_enabled(self):
         return bool(self.controls and self.entry.options.get(CONF_MAP_GATE, DEFAULTS[CONF_MAP_GATE]))
@@ -535,6 +551,7 @@ class MakeraHub:
             **(self.zlog.doc(self._board_name()) if self.tier2_enabled else {}),
             **(self.jobinfo.doc() if self.jobinfo else {}),
             **(self.manual.guard.doc() if self.manual else {}),
+
             **(self.manual.tool_check.doc() if self.manual else {}),
             **(self.heightmap.doc() if self.heightmap else {}),
         }

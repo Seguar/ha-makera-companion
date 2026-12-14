@@ -171,7 +171,8 @@ CONSOLE_ALLOWED = [re.compile(p) for p in (
     r"buffer M495 [A-Z0-9.\-]+\n",                       # Z probe + leveling (jobplan.m495_line)
     rf"G10L20P0 X{_N4} Y{_N4}",                          # work origin (jobplan.origin_line)
     r"M490\.2",                                          # manual tool change confirmed
-    rf"G53 G0 Z{_N3}",                                   # up to the clearance Z (motion.top_line)
+    rf"G53 G0 Z{_N3}",                                   # to the top (motion.top_line, machine_z_line)
+    rf"G53 G0 Y{_N3}",                                   # the bed under the camera (motion.bed_y_line)
     rf"G90 G54 G0 X{_N4} Y{_N4}",                        # X/Y at the top (motion.xy_line)
     rf"G90 G54 G0 Z{_N4}",                               # down over the board (motion.z_rapid_line)
     rf"G90 G54 G1 Z{_N4} F\d{{1,3}}",                    # slow lowering (motion.z_feed_line)

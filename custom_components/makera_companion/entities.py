@@ -8,7 +8,7 @@ AIR_PREFIX = "carvera_air"       # a Carvera Air (experimental): <platform>.carv
 
 STATES = ["Idle", "Run", "Tool", "Alarm", "Hold", "Pause", "Home", "Wait", "Sleep", "offline"]
 EVENT_TYPES = ["started", "tool_change", "tool_done", "alarm", "finished", "lost", "timelapse", "height_map",
-               "motion_refused", "z_drift"]
+               "motion_refused", "z_drift", "board_scan"]
 RESULTS = ["done", "alarm", "lost"]
 
 # (platform, key, name, extra). Extra keys use HA's names: device_class, unit, state_class,
@@ -144,3 +144,4 @@ HEIGHT_MAP_IMAGE = ("image", "height_map", "Height map", {"icon": "mdi:grid"})
 # The job's toolpath with progress, like Makera Studio's monitor (controls; progress needs Tier 2).
 MONITOR_IMAGE = ("image", "monitor", "Monitor", {"icon": "mdi:map-marker-path"})
 MOTION_CHECK_IMAGE = ("image", "motion_check", "Motion check", {"icon": "mdi:shield-search"})
+BOARD_RECORD_IMAGE = ("image", "board_record", "Board record", {"icon": "mdi:image-filter-hdr"})

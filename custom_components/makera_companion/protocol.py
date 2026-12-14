@@ -183,6 +183,8 @@ def parse_status(line: str):
         if key == "C":
             v = _floats(val)
             inch = len(v) >= 3 and v[2] == 1.0       # C: model, functions, inch_mode, absolute_mode
+            if len(v) >= 4 and v[2] in (0.0, 1.0) and v[3] in (0.0, 1.0):
+                out["inch_mode"], out["absolute_mode"] = v[2] == 1.0, v[3] == 1.0
             if len(v) >= 2 and all(x is not None and x.is_integer() for x in v[:2]):
                 out["model"], out["functions"] = int(v[0]), int(v[1])   # functions bit 2 = ATC
                 model = out["model"]
