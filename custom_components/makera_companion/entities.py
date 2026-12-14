@@ -1,9 +1,10 @@
 """The entity contract: one place that both the integration and the HA automation generator
-(hass/gen_cnc.py) read. Entity id = <platform>.makera_z1p_<key> for the first machine; the
+(hass/gen_cnc.py) read. Entity id = <platform>.makera_z1p_<key> for the first Z1 (carvera_air_<key> for an Air); the
 state values come from MakeraHub.state_doc() (Tier 1) and MakeraHub.status (Tier 2).
 This module imports nothing from Home Assistant, so the generator can use it on its own."""
 
 OBJECT_PREFIX = "makera_z1p"
+AIR_PREFIX = "carvera_air"       # a Carvera Air (experimental): <platform>.carvera_air_<key>
 
 STATES = ["Idle", "Run", "Tool", "Alarm", "Hold", "Pause", "Home", "Wait", "Sleep", "offline"]
 EVENT_TYPES = ["started", "tool_change", "tool_done", "alarm", "finished", "lost", "timelapse", "height_map",

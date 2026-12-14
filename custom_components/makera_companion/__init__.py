@@ -1,4 +1,5 @@
-"""Makera Z1 / Z1 Pro desktop CNC: state, jobs and tool changes from the machine's UDP beacon.
+"""Makera Z1 / Z1 Pro desktop CNC (and, experimental, the Carvera Air): state, jobs and tool
+changes from the machine's UDP beacon (on an Air, from the '?' status query).
 
 Read-only unless the user turns options on: Tier 2 sends only the '?' status query; 'controls'
 adds job pause / resume / stop and accessories; the advanced 'manual' option adds jog, home,

@@ -18,7 +18,7 @@ from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MA
                     SIGNAL_UPDATE, STORAGE_VERSION)
 from .jobs import Tracker
 from .zlog import ZLog
-from .protocol import CONTROL_PORT, UDP_PORT, parse_beacon
+from .protocol import CONTROL_PORT, UDP_PORT, family, parse_beacon
 from .controls import Controls
 from .manual import Manual
 from .jobinfo import JobInfo
@@ -30,6 +30,11 @@ from .timelapse import Timelapse, Z1Timelapse
 _LOGGER = logging.getLogger(__name__)
 SLOW_KEYS = ("job_elapsed", "run_hours")   # refreshed once a minute, not at 2 Hz
 CHECKPOINT_S = 60
+# Carvera Air (experimental): its beacon has no state, so the status query is always on and asks
+# more often; what is built for the Z1 alone (controls, manual, camera, timelapse) stays off.
+AIR_DEFAULTS = {CONF_TIER2_JOB_S: 5, CONF_TIER2_IDLE_S: 10}
+AIR_FORCED = {CONF_TIER2: True, CONF_CONTROLS: False, CONF_MANUAL: False, CONF_MAP_GATE: False,
+              CONF_CAMERA: False, CONF_TIMELAPSE: False}
 
 
 def iso_dt(t):
@@ -68,8 +73,11 @@ class MakeraHub:
     def __init__(self, hass: HomeAssistant, entry):
         self.hass = hass
         self.entry = entry
-        opts = {**DEFAULTS, **entry.options}
         self.name = entry.data[CONF_NAME]
+        self.air = family(self.name) == "air"
+        opts = ({**DEFAULTS, **AIR_DEFAULTS, **entry.options, **AIR_FORCED} if self.air
+                else {**DEFAULTS, **entry.options})
+        self.opts = opts
         self.tracker = Tracker(start_s=float(opts[CONF_START_S]), end_s=float(opts[CONF_END_S]),
                                offline_s=float(opts[CONF_OFFLINE_S]))
         self.net_lock = asyncio.Lock()       # one TCP session to the machine at a time
@@ -98,6 +106,8 @@ class MakeraHub:
         self.ip = entry.data.get("ip")
         self.port = entry.data.get("port")
         self.status = None                  # Tier 2 parsed status line, or None
+        self.wire = None if self.air else "framed"    # Air: 'framed' or 'plain' once one answered
+        self.last_beacon = 0.0
         self.zlog = ZLog()
         self.store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._transport = None
@@ -134,6 +144,8 @@ class MakeraHub:
             self.manual.guard.restore(saved.get("board"))
         if self.manual:
             await self.manual.guard.refresh()          # the sensor shows on/off from the start
+        if saved and self.air and saved.get("wire") in ("framed", "plain"):
+            self.wire = saved["wire"]
         if saved and isinstance(saved.get("last_timelapse"), str):
             self.last_timelapse = saved["last_timelapse"]
         if saved:
@@ -263,6 +275,9 @@ class MakeraHub:
 
     def tier2_allowed(self):
         """Checked right before every connection and write."""
+        if self.air:      # no state in the beacon: a fresh beacon is the only gate
+            return (not self.stopped and self.tier2 is not None and self.port == CONTROL_PORT
+                    and time.time() - self.last_beacon < self.tracker.offline_s)
         return (not self.stopped and self.tier2 is not None
                 and bool(self.entry.options.get(CONF_TIER2, DEFAULTS[CONF_TIER2]))
                 and self.port == CONTROL_PORT and self.tracker.online(time.time()))
@@ -273,30 +288,50 @@ class MakeraHub:
         if not self.ready or b.name != self.name:
             return
         self.ip, self.port = b.ip, b.port
+        self.last_beacon = now
+        state = b.state if b.state is not None else self._polled_state()
+        if state is not None:            # an Air whose state is not known yet: only the address
+            self._on_state(state, now)
+
+    def _polled_state(self):
+        """Carvera Air: the state from the last status reply while it is fresh, else None."""
+        st = self.status
+        return st.get("state") if st and self.tier2 and self.tier2.fresh() else None
+
+    @callback
+    def _on_state(self, state, now):
         prev, was_active = self.tracker.state, self.tracker.job_active
         if not self.tracker.online(now):
             self._online_since = now               # first beacon of an online spell
-        events = self.tracker.beacon(b.state, now)
-        if self.heightmap and self.tracker.program_restarted(prev, b.state, was_active):
+        events = self.tracker.beacon(state, now)
+        if self.heightmap and self.tracker.program_restarted(prev, state, was_active):
             _LOGGER.info("%s: program restarted inside the job: reading the height map again", self.name)
             self.heightmap.on_event("started")      # as at a job start, before its tool_change
-        if b.state != prev:
-            _LOGGER.debug("%s: %s -> %s", self.name, prev, b.state)
+        if state != prev:
+            _LOGGER.debug("%s: %s -> %s", self.name, prev, state)
             if self.jobinfo:
-                self.jobinfo.on_state(b.state)
+                self.jobinfo.on_state(state)
             if self.monitor:
-                self.monitor.on_state(b.state)
+                self.monitor.on_state(state)
             if self.controls:
-                if b.state == "Alarm":
+                if state == "Alarm":
                     self.hass.async_create_task(self.controls.read_alarm())
                 elif prev == "Alarm":
                     self.controls.alarm = None
-            if b.state == "Pause" and self.controls and self.controls.pause_pending_until:
+            if state == "Pause" and self.controls and self.controls.pause_pending_until:
                 self.hass.async_create_task(self.controls.on_paused())
-            if prev in ("Run", "Pause", "Tool", "Alarm") or b.state in ("Run", "Pause", "Tool", "Alarm") or self.manual:
+            if prev in ("Run", "Pause", "Tool", "Alarm") or state in ("Run", "Pause", "Tool", "Alarm") or self.manual:
                 self._push(now, force=True)       # button availability follows the state
         self._emit(events)
         self._push(now)
+
+    @callback
+    def set_wire(self, wire):
+        """Carvera Air: the wire ('framed' / 'plain') that answered, or None to look again."""
+        if self.air and wire != self.wire:
+            _LOGGER.info("%s: status query wire %s", self.name, wire or "unknown")
+            self.wire = wire
+            self.save_soon()
 
     @callback
     def _tick(self, _now):
@@ -324,7 +359,10 @@ class MakeraHub:
             self._log_z(parsed)
         if self.monitor:
             self.monitor.on_status()
-        self._push(time.time(), force=True)
+        now = time.time()
+        if self.air and parsed and now - self.last_beacon < self.tracker.offline_s:
+            self._on_state(parsed["state"], now)     # the Air's state: from here, at once
+        self._push(now, force=True)
 
     def _board_name(self):
         board = self.manual.guard.board if self.manual else None
@@ -360,6 +398,8 @@ class MakeraHub:
     # --------------------------------------------------------------- outputs
     def _store_data(self):
         data = {"zlog": self.zlog.entries, "saved_at": time.time(), "tracker": self.tracker.snapshot(), "last_timelapse": self.last_timelapse}
+        if self.air:
+            data["wire"] = self.wire
         if self.jobinfo:
             data["jobinfo"] = self.jobinfo.snapshot()
         if self.controls:

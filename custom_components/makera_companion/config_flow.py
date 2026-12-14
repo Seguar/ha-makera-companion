@@ -11,15 +11,15 @@ from homeassistant.data_entry_flow import section
 from .const import (CONF_CAMERA, CONF_CONTROLS, CONF_END_S, CONF_MANUAL, CONF_MAP_GATE, CONF_TIMELAPSE, CONF_TIMELAPSE_S, CONF_TIMELAPSE_SOURCE, CONF_NAME, CONF_OFFLINE_S, CONF_START_S, CONF_TIER2,
                     CONF_TIER2_IDLE_S, CONF_TIER2_JOB_S, DEFAULTS, DOMAIN, TIMELAPSE_SOURCES)
 from .entity import model_of
-from .hub import make_socket
-from .protocol import parse_beacon
+from .hub import AIR_DEFAULTS, AIR_FORCED, make_socket
+from .protocol import family, known_name, parse_beacon
 
 LISTEN_S = 5.0
 ADVANCED = "advanced"
 
 
 async def discover(seconds=LISTEN_S):
-    """Return {name: (ip, port, state)} for every Makera beacon heard."""
+    """Return {name: (ip, port, state)} for every Makera beacon heard (state None: Carvera Air)."""
     found = {}
 
     class P(asyncio.DatagramProtocol):
@@ -58,7 +58,8 @@ class MakeraConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_show_form(step_id="manual", data_schema=vol.Schema({vol.Required(CONF_NAME): str}),
                                         errors={"base": "cannot_listen"})
         configured = {e.unique_id for e in self._async_current_entries()}
-        choices = [f"{n} ({ip}, {st})" for n, (ip, _p, st) in sorted(self.found.items()) if n not in configured]
+        choices = [f"{n} ({ip}, {st or model_of(n) + ', experimental'})"
+                   for n, (ip, _p, st) in sorted(self.found.items()) if n not in configured]
         if not choices:
             return self.async_show_form(step_id="manual", data_schema=vol.Schema({vol.Required(CONF_NAME): str}),
                                         errors={"base": "no_beacon"})
@@ -70,7 +71,7 @@ class MakeraConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="manual", data_schema=vol.Schema({vol.Required(CONF_NAME): str}))
         name = user_input[CONF_NAME].strip()
-        if not name.startswith("Makera_"):
+        if not known_name(name):
             return self.async_show_form(step_id="manual", data_schema=vol.Schema({vol.Required(CONF_NAME): str}),
                                         errors={"base": "bad_name"})
         await self.async_set_unique_id(name)
@@ -86,6 +87,8 @@ class MakeraConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class MakeraOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input=None):
+        if family(self.config_entry.data.get(CONF_NAME, "")) == "air":
+            return await self.async_step_air(user_input)
         o = {**DEFAULTS, **self.config_entry.options}
         if user_input is not None:
             data = {**user_input}
@@ -114,3 +117,18 @@ class MakeraOptionsFlow(OptionsFlow):
                 {"collapsed": not o[CONF_MANUAL]}),
         })
         return self.async_show_form(step_id="init", data_schema=schema)
+
+    async def async_step_air(self, user_input=None):
+        """Carvera Air (experimental): job thresholds and how often the status is read. The
+        status query is always on (the Air's beacon has no state); nothing else is offered."""
+        o = {**DEFAULTS, **AIR_DEFAULTS, **self.config_entry.options}
+        if user_input is not None:
+            return self.async_create_entry(data={**user_input, **AIR_FORCED})
+        schema = vol.Schema({
+            vol.Required(CONF_START_S, default=o[CONF_START_S]): vol.All(int, vol.Range(min=5, max=600)),
+            vol.Required(CONF_END_S, default=o[CONF_END_S]): vol.All(int, vol.Range(min=30, max=3600)),
+            vol.Required(CONF_OFFLINE_S, default=o[CONF_OFFLINE_S]): vol.All(int, vol.Range(min=10, max=600)),
+            vol.Required(CONF_TIER2_JOB_S, default=o[CONF_TIER2_JOB_S]): vol.All(int, vol.Range(min=2, max=600)),
+            vol.Required(CONF_TIER2_IDLE_S, default=o[CONF_TIER2_IDLE_S]): vol.All(int, vol.Range(min=2, max=3600)),
+        })
+        return self.async_show_form(step_id="air", data_schema=schema)

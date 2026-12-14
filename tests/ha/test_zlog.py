@@ -29,7 +29,7 @@ async def test_z_gate(hass, machine, gate):
                                ("Run", "4,-10.5,4", -60.1)):
             machine.state, machine.tool = state, tool
             machine.pos = f"|MPos:0,0,{z}|WPos:0,0,0"
-            status, _ = await tier2.query_status("127.0.0.1", machine.port)
+            status, _, _ = await tier2.query_status("127.0.0.1", machine.port)
             hub.set_status(status)
             await hass.async_block_till_done()
         sensor = hass.states.get("sensor.makera_z1p_z_zero")

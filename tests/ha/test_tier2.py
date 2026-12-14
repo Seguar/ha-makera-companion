@@ -24,7 +24,7 @@ async def test_query_sends_only_status_frame(socket_enabled):
     server = await asyncio.start_server(handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     async with server:
-        parsed, line = await query_status("127.0.0.1", port)
+        parsed, line, _wire = await query_status("127.0.0.1", port)
         await asyncio.sleep(0.1)
     assert bytes(got) == P.STATUS_QUERY
     assert parsed["state"] == "Run" and parsed["tool"] == 2 and parsed["progress"] == 5.0

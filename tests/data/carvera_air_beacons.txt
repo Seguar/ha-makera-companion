@@ -1,0 +1,6 @@
+# MakeraInc/CarveraFirmware 6aeb500 src/modules/utils/wifi/WifiProvider.cpp:398,422
+# Synthetic names and addresses. The last field counts presence of TCP clients.
+CARVERA_AIR_TEST,127.0.0.1,2222,0
+CARVERA_AIR_TEST,127.0.0.1,2222,1
+CARVERA_AIR_DEMO,192.0.2.42,2222,0
+CARVERA_AIR_DEMO,198.51.100.42,2222,1

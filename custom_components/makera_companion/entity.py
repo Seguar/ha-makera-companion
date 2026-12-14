@@ -6,11 +6,19 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN, MANUFACTURER
+from .entities import AIR_PREFIX as AIR_OBJECT_PREFIX
 from .entities import OBJECT_PREFIX
+from .protocol import family
 
 
 def model_of(name: str) -> str:
+    if family(name) == "air":
+        return "Carvera Air"
     return "Z1 Pro" if name.startswith("Makera_Z1P") else "Z1"
+
+
+def object_prefix(name: str) -> str:
+    return AIR_OBJECT_PREFIX if family(name) == "air" else OBJECT_PREFIX
 
 
 def device_info(name):
@@ -28,7 +36,7 @@ class MakeraEntity(Entity):
         self.key = key
         self._attr_name = name
         self._attr_unique_id = f"{hub.name}_{key}"
-        self.entity_id = f"{platform}.{OBJECT_PREFIX}_{key}"
+        self.entity_id = f"{platform}.{object_prefix(hub.name)}_{key}"
         self._attr_icon = extra.get("icon")
         self._attr_entity_registry_enabled_default = extra.get("enabled", True)
         if extra.get("category") == "diagnostic":

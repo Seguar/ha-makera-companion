@@ -18,6 +18,15 @@ made by or affiliated with Makera.
 Tested on a Z1 Pro with Home Assistant 2026.2 to 2026.12. The Z1 should work the same way but
 has not been tested.
 
+**Carvera Air (experimental, untested on a real machine):** found by its beacon like a Z1.
+Its beacon carries no machine state, so for an Air the integration always reads the status
+with `?` (a short TCP connection every 5 s in a job, 10 s otherwise) and gets the state, jobs,
+tool changes, alarms, the status sensors and the Z zero log from it. It sends nothing else:
+controls, manual control, camera and timelapse are Z1 features and stay off. Entities are
+`<platform>.carvera_air_<key>`. Details and the firmware sources in
+[`docs/CARVERA_AIR.md`](docs/CARVERA_AIR.md); a fake Air for testing is
+[`tools/fake_carvera.py`](tools/fake_carvera.py).
+
 ![The monitor following a job: cuts done in blue, the spindle as a red ring](docs/images/monitor.gif)
 
 *The monitor (`image.makera_z1p_monitor`) following a job, here the two-tool demo file
@@ -52,7 +61,7 @@ names must come from the machine's own file list, and there is no way to send fr
 
 | Option (all off by default) | What it does on the machine |
 |---|---|
-| — (always) | Listens to the UDP broadcast only. |
+| — (always) | Listens to the UDP broadcast only. On a Carvera Air (experimental) also the status query `?`, always, since its broadcast has no state: a plain `?` first and, only if no line comes back, the `?` frame; then only the one that answered. |
 | Camera | Opens the camera stream (`ws://<machine>:82`) only while someone watches or a snapshot is needed. The camera may serve one viewer at a time, so Makera Studio's camera view can pause meanwhile. |
 | Timelapse | Source `camera`: a camera frame every N s during the job. Source `z1`: downloads the machine's own job recording after the job (slow over Wi-Fi: about 4 min per 5 min of job; experimental). |
 | Controls | Pause (`suspend`, then `M5` once paused), resume (`M3 S<rpm at pause>`, 4 s spin-up, `resume`, which drives the tool back to where it paused), stop (`abort`; at a manual tool-change prompt, once `progress` answers "Not currently playing", also `M490.2` to end the tool wait, as the machine's button would; Makera Studio's Stop is an emergency stop, Ctrl-X, instead). Emergency stop: the single byte Ctrl-X (`0x18`), the same as Studio's Stop: the machine halts at once, drops the job and goes to Alarm; it is not reversible. Light `M821/M822`, spindle fan `M811/M812`, control-box fan `M801/M802`, external output `M851/M852`, auto modes `M331/M332` (`.1` air, `.2` bed clean). Reads `diagnose` and `?` (status). During a job, reads `progress` (the file name) and `M375.1` (the leveling grid), which change nothing. For the monitor, downloads the job's file (`download /sd/gcodes/<file>`) only while the machine waits at a tool prompt, never while it cuts (the Wi-Fi module streams the running file to the controller), and not at all when the file was uploaded through HA. |

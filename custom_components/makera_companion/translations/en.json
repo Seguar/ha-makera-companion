@@ -10,7 +10,7 @@
       },
       "manual": {
         "title": "Makera Companion",
-        "description": "No beacon was heard. Enter the machine name as it broadcasts it (Makera_Z1P_xxxxxx); the entities stay offline until its beacon arrives.",
+        "description": "No beacon was heard. Enter the machine name as it broadcasts it (Makera_Z1P_xxxxxx, or CARVERA_AIR_xxxxx for a Carvera Air, experimental); the entities stay offline until its beacon arrives.",
         "data": {
           "machine_name": "Machine name"
         }
@@ -18,7 +18,7 @@
     },
     "error": {
       "no_beacon": "No Makera beacon heard on UDP 3333 within 5 s.",
-      "bad_name": "The name must start with Makera_.",
+      "bad_name": "The name must start with Makera_ or CARVERA_AIR_.",
       "cannot_listen": "Could not listen on UDP port 3333 (another program holds it without SO_REUSEPORT)."
     },
     "abort": {
@@ -52,6 +52,17 @@
               "manual": "Manual control: jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)"
             }
           }
+        }
+      },
+      "air": {
+        "title": "Makera Companion: Carvera Air (experimental)",
+        "description": "A Carvera Air's beacon carries no machine state, so the integration reads it with the status query ('?') over TCP 2222, always. Nothing else is ever sent to an Air: the controls, manual control, camera and timelapse are Z1 features and stay off.",
+        "data": {
+          "start_s": "Busy seconds before a job counts as started",
+          "end_s": "Idle seconds before a job counts as finished",
+          "offline_s": "Seconds without a beacon before offline",
+          "tier2_interval_job_s": "Tier 2 interval during a job (s)",
+          "tier2_interval_idle_s": "Tier 2 interval when idle (s)"
         }
       }
     }
