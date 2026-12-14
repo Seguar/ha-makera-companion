@@ -38,10 +38,14 @@ class MakeraManualButton(MakeraEntity, ButtonEntity):
 
     async def async_press(self):
         m = self.hub.manual
+        if self.key in ("sd_start", "start_after_check", "confirm_tool_change"):
+            await {"sd_start": m.start_file, "start_after_check": m.start_after_check,
+                   "confirm_tool_change": m.confirm_tool_change}[self.key](self._context)
+            return
         if self.key.startswith("jog_"):
             _, axis, direction = self.key.split("_")
             await m.jog(axis.upper(), 1 if direction == "plus" else -1)
             return
         await {"home": m.home, "park": m.park, "spindle_on": m.spindle_start,
                "spindle_off": m.spindle_stop, "sd_refresh": m.refresh_files,
-               "sd_start": m.start_file, "unlock": m.unlock}[self.key]()
+               "unlock": m.unlock}[self.key]()

@@ -141,6 +141,8 @@ async def test_motion_check_picture(hass, machine, tmp_path, model_file):
         assert res["passed"] is False and res["line"] == 3 and machine.lines == []
         res = await call(hass, "check_job", name="lg.cnc")
         assert res["passed"] is True and res["min_z"] == -0.03 and res["picture"].endswith(".png")
+        assert res["tool_check"] == {"when": "at_prompt", "tool": "T0"}
+        assert hass.states.get("sensor.makera_z1p_tool_check").state == "idle"
         assert machine.lines == [] and not hub.tracker.job_active
         await hass.async_block_till_done()
         img = hass.states.get("image.makera_z1p_motion_check")
@@ -155,14 +157,101 @@ async def test_motion_check_picture(hass, machine, tmp_path, model_file):
         assert hass.states.get("image.makera_z1p_motion_check").attributes["passed"] is True
 
 
-async def test_start_job_force_motion_and_unknown_file(hass, machine, tmp_path, model_file):
+async def test_cancel_only_preview(hass, machine, tmp_path, model_file, operator):
+    park(machine)
+    machine.tool = "0,0.0,-1"
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        _, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        await call(hass, "upload_file", content=PROGRAM, name="lg.cnc")
+        machine.received.clear()
+        args = dict(name="lg.cnc", test_cancel=True)
+        result = await call(hass, "check_job", **args)
+        assert result["passed"] and result["tool_check"]["test_only"]
+        assert operator.check.state == "awaiting" and operator.check.attributes["test_only"]
+        assert operator.check.attributes["tool"] == "T0" and "code" not in operator.check.attributes
+        assert "retry" not in operator.check.attributes
+        assert hass.states.get("button.makera_z1p_start_after_check").state == "unavailable"
+        assert hub.manual.tool_check.pending.request.start is None
+        await operator.submit("cancel")
+        assert operator.check.state == "idle" and not hub.tracker.job_active
+        assert hass.states.get("text.makera_z1p_physical_tool").state == "unavailable"
+        assert machine.sent() == ["?"]
+
+        await call(hass, "check_job", **args)
+        with pytest.raises(HomeAssistantError, match="cannot verify"):
+            await operator.submit("T0 000000")
+        assert operator.check.state == "idle" and machine.sent() == ["?", "?"]
+        await call(hass, "check_job", **args)
+        with pytest.raises(HomeAssistantError, match="cancelled the test"):
+            await operator.call("makera_companion.start_job", name="lg.cnc")
+        assert operator.check.state == "idle" and not machine.lines
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await operator.call("makera_companion.start_job", name="lg.cnc")
+        pending = hub.manual.tool_check.pending
+        with pytest.raises(HomeAssistantError, match="no open tool check"):
+            await call(hass, "check_job", **args)
+        assert hub.manual.tool_check.pending is pending and pending.code and not pending.test_only
+        await operator.submit("cancel")
+        assert not machine.lines and not hub.tracker.job_active
+        assert all(x == "?" for x in machine.sent())
+
+
+async def test_cancel_preview_requires_pass_and_prestart(hass, machine, tmp_path, model_file, operator):
+    park(machine)
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        _, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        await call(hass, "upload_file", content=PROGRAM, name="lg.cnc")
+        machine.received.clear()
+        args = dict(name="lg.cnc", test_cancel=True)
+        result = await call(hass, "check_job", **args)
+        assert result["passed"] and result["tool_check"]["when"] == "at_prompt"
+        assert operator.check.state == "idle"
+        result = await call(hass, "check_job", leveling=False, **args)
+        assert not result["passed"] and operator.check.state == "idle"
+        assert machine.sent() == ["?", "?"]
+
+
+async def test_dry_run_and_status_change_during_simulation(hass, machine, tmp_path, model_file, operator):
+    park(machine)
+    machine.tool = "0,0.0,-1"
+    with patch.object(CL, "CONTROL_PORT", machine.port):
+        _, hub = await _idle(hass, machine, tmp_path)
+        hub.monitor.cache_dir = str(tmp_path / "gcode")
+        await call(hass, "upload_file", content=PROGRAM, name="lg.cnc")
+        result = await call(hass, "check_job", name="lg.cnc")
+        assert result["tool_check"] == {"when": "before_start", "tool": "T0", "same_tool_override": False}
+        assert operator.check.state == "idle" and machine.lines == []
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await call(hass, "start_job", name="lg.cnc")
+        await operator.verify("T0")
+        original = hub.manual.guard.check_program
+
+        def changes_during_check(*args):
+            result = original(*args)
+            machine.tool = "1,-3.0,-1"
+            return result
+
+        with patch.object(hub.manual.guard, "check_program", changes_during_check):
+            with pytest.raises(HomeAssistantError, match="status changed during simulation"):
+                await operator.call("makera_companion.start_job", name="lg.cnc")
+        assert operator.check.state == "idle" and machine.lines == []
+        assert not hub.manual.guard.cuts.rows
+
+
+async def test_start_job_force_motion_and_unknown_file(hass, machine, tmp_path, model_file, operator):
     park(machine)
     with patch.object(CL, "CONTROL_PORT", machine.port):
         entry, hub = await _idle(hass, machine, tmp_path)
         hub.monitor.cache_dir = str(tmp_path / "gcode")
         with pytest.raises(HomeAssistantError, match="needs the file's G-code"):
             await call(hass, "start_job", name="other.cnc", leveling=False)
-        await call(hass, "start_job", name="other.cnc", leveling=False, force_motion=True)
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await call(hass, "start_job", name="other.cnc", leveling=False, force_motion=True)
+        await operator.verify("T2")
+        assert machine.lines == []
+        await operator.call("makera_companion.start_job", name="other.cnc", leveling=False, force_motion=True)
         assert machine.lines == ["play /sd/gcodes/other.cnc"]
 
 

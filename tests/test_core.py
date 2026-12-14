@@ -90,6 +90,22 @@ class JobDetails(unittest.TestCase):
 
 
 class ToolChanges(unittest.TestCase):
+    def test_exemption_needs_a_clear_firmware_change_before_use(self):
+        for change in ("T2M6", "M6 T2", "M06T2", "T2 M06 ; name"):
+            text = "(T1: old bit)\r\nG21 G90\nG17\nG54 M5\n" + change + "\nS10000M3"
+            self.assertEqual(JP.tool_path(text), (2, None, None))
+        for prefix in ("T2\nM6", "M6", "T2", "T2.5M6", "t2m6", "T2M6 X0", "T2M6 M3", "G0Z1\nT2M6"):
+            self.assertIsNone(JP.tool_path(prefix)[0], prefix)
+        self.assertEqual(JP.tool_path("M30\nM400\n(M3)\n;M03\nM300"), (None, None, None))
+        self.assertEqual(JP.tool_path("G0Z1\nM03\nT2M6\nM3\nT0M6\nM04"), (None, 2, 6))
+        self.assertEqual(JP.tool_path("T0M6\nS14000 M3"), (0, None, 2))
+        self.assertEqual(JP.tool_path("T9999M6\nM4"), (9999, None, 2))
+
+    def test_invalid_ids_are_never_rounded_to_real_tools(self):
+        flags = P.parse_status("<Idle|T:2.1,-1,0.1|C:4,3.75,0,1>")
+        for key in ("model", "functions", "tool", "target_tool"):
+            self.assertNotIn(key, flags)
+
     def test_forms_and_comments(self):
         g = ("(T2: V-bit)\n; T5 M6 in a comment\nT2M6\nG0 X1\nT3 (next)\nM6\nM6 T4\n"
              "(T9M6)\nG1 X2\nT2 M6 ; back\nT-1 M6\n")

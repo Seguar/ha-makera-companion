@@ -11,9 +11,9 @@ made by or affiliated with Makera.
 - Optional job details: the file being played, the tool the machine asks for (by name), a
   monitor that draws the toolpath and follows the cut, and the auto-leveling height map with
   a warning when some probe points look wrong.
-- Optional manual control (advanced): jog, home, park, spindle and starting a file from the
-  machine's SD card; services to upload a file, set the work origin, start it with Z probe +
-  auto-leveling and confirm a manual tool change, so an automation or agent can run a job.
+- Optional manual control adds jog, home, park, spindle, SD upload and playback, work origin
+  and leveling. [Physical tool checks](#physical-tool-checks) require an operator when the
+  controller could skip a tool prompt and at each manual change confirmed through HA.
 
 Tested on a Z1 Pro with Home Assistant 2026.2 to 2026.12. The Z1 should work the same way but
 has not been tested.
@@ -99,7 +99,7 @@ Notes:
   `confirm_tool_change`. Leveling covers the extent of the file's G1/G2/G3 moves with Studio's
   defaults (3, 5, 9 or 15 points per axis, at most 30 mm apart, 5 mm clearance), so the file
   must have been uploaded with `upload_file` (the area is remembered across restarts; the machine cannot send a file back). Files using G91 or inches are refused. The
-  machine still asks for the probe and each tool; someone has to change them.
+  controller can skip a change when it already reports the requested tool, including T0.
 - **Motion guard** (manual control; on when `/config/makera_companion/machine.json` exists):
   `start_job` and the jog buttons are first walked through a simulator, starting from the
   machine's real position (a `?` read in the same connection), and refused when a move could
@@ -161,7 +161,8 @@ Notes:
   - `check_job` (`name`, `leveling`, `points_x`, `points_y`, `clearance`, `overlap` as in `start_job`)
     runs the same check from the machine's real position without starting anything: it reads
     the status only. The answer is `passed`, the refused `line` and `reason`, or the deepest
-    work Z, and the picture's path.
+    work Z, and the picture's path. The separate `tool_check.when` result is `before_start`,
+    `at_prompt` or `blocked`. A passing motion simulation cannot grant a tool check.
 
   All `machine.json` keys are optional. X/Y and `_mz` values use machine coordinates.
 
@@ -203,11 +204,9 @@ Notes:
 
   These are the only free moves the integration sends. The client accepts console lines only
   in these exact formats.
-- **Same tool, no prompt:** when the file's first tool change is to the tool already in the
-  spindle, the machine neither asks for it nor measures it. Without leveling, `start_job` and
-  the SD start button then refuse to start (the file must be known: uploaded through HA, or
-  played before); `force: true` starts anyway. With leveling the probe (T0) comes first, so the
-  tool is asked for and measured.
+- **Same tool without leveling.** A known first change to the reported active tool still
+  blocks the SD start button and the normal service call. The controller skips measurement.
+  `force: true` lets `start_job` request a physical tool check for this case.
 - **Restart inside a job:** a file started again within the job-end window (Idle for at least
   20 s, then a tool prompt) stays part of the same job, but its new probing is read and
   announced again.
@@ -283,6 +282,64 @@ How a job is detected: the machine is busy (Run, Tool, Hold, Pause, Wait or Home
 without a break, or asks for a tool; it ends after 3 min of Idle, Sleep or Alarm (at once when
 the file has ended or was stopped, see above). Both times are options.
 
+## Physical tool checks
+
+The Z1 can report a tool after someone has removed it. A camera frame can also be stale
+or show only part of the spindle. Inspect the actual tool against the job's setup sheet.
+With Manual control enabled, HA asks for this inspection before a silent start and at
+each manual tool acceptance. This feature has been tested locally against a simulated
+Z1. The [dashboard example](examples/tool_check.yaml) uses built-in HA cards.
+The [offline walkthrough](docs/tool-check.html) runs without HA.
+
+To test cancellation on an idle machine, use `check_job` with `test_cancel: true`.
+If the simulation passes and the reported tool would need inspection before the start,
+HA opens a test prompt. Enter `cancel` in **Physical tool**. The test has no approval
+code or start settings and cannot verify a tool. The default dry run only previews
+the check. Both modes read status without sending a start or tool command.
+
+1. **Request the action.** Use Start selected file, `start_job`, or Confirm tool change.
+   When inspection is required, HA refuses the first attempt before any leveling, playback
+   or tool acceptance. The Tool check sensor shows `awaiting` and HA posts a notification.
+   The check never queues a future start.
+2. **Inspect in person.** Check the file, settings, any overrides, bit type, tip geometry,
+   diameter and seating. For T0, check the wired probe, its connection and the cable path.
+   Enter the observed tool ID, a space and the six-digit code in **Physical tool** within
+   two minutes. For example, if you see T2 and the code is 123456, enter `T2 123456`.
+   Enter `empty` or `cancel` if uncertain. A mismatch discards the request.
+3. **Decide whether to proceed.** Entering a match only records your inspection. Within
+   60 seconds the same signed-in operator can press **Start job after tool check** for a
+   service request, **Start selected file** for the SD button or **Confirm tool change**
+   for a tool prompt. Repeating the identical service call directly also works. The Z1
+   can move immediately on this step. Enter `cancel` to discard a verified check.
+
+The integration reads fresh status on the command connection.
+
+| Job or prompt | When HA requires inspection |
+|---|---|
+| Leveling with T0 active, even for a survey without M6 | Before the leveling command |
+| Leveling with a regular cutter or no active tool | At the firmware prompt for T0 |
+| No leveling, with an unambiguous change to a different tool before use in a file uploaded during this session | At the firmware prompt for the new tool |
+| No leveling, with no clear change before use, including a separate T line followed by M6 | Before playback, for the reported active tool |
+| Every subsequent HA tool acceptance | At the new prompt, for its live target |
+
+If the SD program is unknown, inspect the file separately. The integration refuses unknown
+programs with T0 or leveling, and rejects recognized spindle starts with the probe.
+It cannot validate arbitrary G-code or detect every external replacement of an SD file.
+
+Unknown targets and automatic changers are refused. The check is single-use and held in
+memory. A changed request, tool, observed position, machine state, disconnect, upload,
+reload or stop invalidates it. A height-map hold discards any pending check. After resume,
+inspect again at the new prompt. `force`, `force_motion` and `overlap` cannot satisfy the
+check. Stop and emergency stop stay available independently. After abort, the existing
+manual-changer cleanup can still end a tool wait once the file is confirmed closed.
+
+The operator supplies the evidence. HA rejects anonymous, system-generated and parented
+automation contexts for verification. A token acting directly as the operator can still
+submit an answer. Keep those credentials separate from agents and never automate the input.
+The code identifies a fresh request and is visible to HA users with access to the sensor.
+The check covers HA job starts and manual tool acceptance. It cannot intercept Studio, the
+machine's own button, external clients, jogs, manual spindle controls or Resume.
+
 ## Running jobs from an AI agent (MCP)
 
 Home Assistant's built-in **Model Context Protocol Server** integration (Settings → Devices &
@@ -302,7 +359,7 @@ the entities like any other state:
 | check a file's moves before starting it | `makera_companion.check_job` (`name`, `leveling`, optional `overlap`); the picture is `image.makera_z1p_motion_check` |
 | record a board or clear earlier cuts | `makera_companion.set_board` (`name`, optional `width`, `height`, `x`, `y`, `clear`) |
 | move over the work without hitting anything | `makera_companion.safe_move_to`, then `safe_lower` for a touch-off |
-| say the tool is in | `makera_companion.confirm_tool_change` |
+| request a tool inspection | `makera_companion.confirm_tool_change` while in Tool, then wait for the operator |
 | stop | `button.makera_z1p_stop`, or `button.makera_z1p_estop` in an emergency |
 
 The same services work from an automation, a script or the REST API. The limits stay the same
@@ -320,13 +377,13 @@ My jobs are mostly PCBs (FR4 and Rogers) and test coupons, and the agent does th
    written by a small Python generator. Either way the file carries its tool list, so Home
    Assistant can name each tool.
 2. **Upload and start.** The agent uploads the file with `upload_file`, checks the cutting
-   area it gets back against the stock, and starts it with `start_job` and leveling.
-3. **Probe.** The machine asks for the wired Z probe, and Telegram names it (`T0: wired Z probe`). After
+   area it gets back against the stock, and requests `start_job` with leveling.
+3. **Probe.** I inspect T0 before a silent start or at the machine's probe prompt. After
    probing, the height map goes into the job's Telegram message. With the *height-map gate*
    on, a noisy map or a step (dust or a burr under the probe) pauses the job before the
    first cut; I clean the board and start again.
-4. **Tools.** At each tool prompt Telegram names the bit to fit. I fit it and press the
-   machine's button (or the agent calls `confirm_tool_change` when I tell it the bit is in).
+4. **Tools.** At each tool prompt Telegram names the bit to fit. I check it in person
+   and complete the physical tool check when I use HA to confirm the change.
 5. **Cut.** One Telegram message per job follows it: state, progress, the job view photo,
    and Pause / Stop / Emergency stop buttons.
 6. **End.** The job closes as soon as the file ends; the message becomes the summary and is

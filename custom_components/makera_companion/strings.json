@@ -47,7 +47,7 @@
         "sections": {
           "advanced": {
             "name": "Advanced",
-            "description": "Manual control acts on a real machine. Use it only when that is safe.",
+            "description": "Manual control acts on a real machine. Inspect the installed tool in person when HA requests a tool check.",
             "data": {
               "manual": "Manual control: jog, home, park, spindle on/off, start a file from the SD card (needs Controls; only while the machine is idle)"
             }
@@ -110,7 +110,7 @@
     },
     "start_job": {
       "name": "Start a job",
-      "description": "Starts a file on the SD card. With leveling, first sends Makera Studio's Z probe + auto-leveling line (M495) over the file's cutting area. The machine asks for the probe and the tools; you change them. Needs Manual control; only while idle.",
+      "description": "Starts an SD file while idle with Manual control enabled. If a tool could be used without a prompt, the first attempt requests a physical tool check. This includes leveling with T0 already active. After inspection, the same operator must repeat the action.",
       "fields": {
         "name": {
           "name": "File",
@@ -142,21 +142,25 @@
         },
         "force": {
           "name": "Force",
-          "description": "Start even when the file's first tool change is to the tool already in the spindle and leveling is off (the machine then neither asks for the tool nor measures it)."
+          "description": "Allow a same-tool start without leveling after a physical tool check. The controller will skip the change and measurement."
         },
         "force_motion": {
           "name": "Force motion",
-          "description": "Start even when the motion guard refuses the program's moves."
+          "description": "Skip motion simulation. The physical tool check still applies."
         }
       }
     },
     "check_job": {
       "name": "Check a job (motion guard)",
-      "description": "Simulates a file from the machine's real position, as start_job would, without starting it: reads the status only, nothing moves. Returns passed or the refused line; the picture is the Motion check image. Needs Manual control and the motion guard (machine.json).",
+      "description": "Simulate the moves and preview when a tool check will be needed. Reads status only. This action cannot verify a tool or start the program. Needs Manual control and the motion guard (machine.json).",
       "fields": {
         "name": {
           "name": "File",
           "description": "Name in /sd/gcodes, uploaded through Makera Companion."
+        },
+        "test_cancel": {
+          "name": "Test cancellation",
+          "description": "When a passed check requires inspection before starting, show a cancel-only prompt. It cannot verify a tool or start a job."
         },
         "overlap": {
           "name": "Allow overlapping cuts",
@@ -186,7 +190,7 @@
     },
     "confirm_tool_change": {
       "name": "Confirm tool change",
-      "description": "Tells the machine the new tool is in (M490.2), like its button. Only while it waits for a tool change, only on a manual tool changer.",
+      "description": "While a manual Z1 waits in Tool, request a check of the live target. Inspect the tool, enter its ID and code in Physical tool, then repeat this action to send M490.2. The machine can move immediately.",
       "fields": {
         "config_entry_id": {
           "name": "Machine",

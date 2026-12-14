@@ -183,7 +183,7 @@ def parse_status(line: str):
         if key == "C":
             v = _floats(val)
             inch = len(v) >= 3 and v[2] == 1.0       # C: model, functions, inch_mode, absolute_mode
-            if len(v) >= 2 and v[0] is not None and v[1] is not None:
+            if len(v) >= 2 and all(x is not None and x.is_integer() for x in v[:2]):
                 out["model"], out["functions"] = int(v[0]), int(v[1])   # functions bit 2 = ATC
                 model = out["model"]
     for f in fields[1:]:
@@ -224,10 +224,10 @@ def parse_status(line: str):
             if len(temps) > 1:
                 out["power_temp"] = temps[1]
         elif key == "T" and len(v) >= 2:
-            out["tool"] = _int(v[0])
+            out["tool"] = _int(v[0]) if v[0] is not None and v[0].is_integer() else None
             out["tool_offset"] = v[1]
             if len(v) >= 3 and v[2] is not None:
-                out["target_tool"] = _int(v[2])
+                out["target_tool"] = _int(v[2]) if v[2].is_integer() else None
         elif key == "P" and len(v) >= 3:
             out["played_lines"] = _int(v[0])
             out["progress"] = v[1]

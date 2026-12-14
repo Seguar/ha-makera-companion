@@ -104,6 +104,8 @@ MANUAL_BUTTONS = [
     ("button", "spindle_off", "Spindle off", {"icon": "mdi:fan-off"}),
     ("button", "sd_refresh", "Refresh SD file list", {"icon": "mdi:refresh"}),
     ("button", "sd_start", "Start selected file", {"icon": "mdi:play-box"}),
+    ("button", "start_after_check", "Start job after tool check", {"icon": "mdi:play-box-outline"}),
+    ("button", "confirm_tool_change", "Confirm tool change", {"icon": "mdi:tools"}),
     ("button", "unlock", "Unlock (clear alarm)", {"icon": "mdi:lock-open-variant"}),  # $X, only in Alarm
 ]
 MANUAL_SELECTS = [
@@ -114,9 +116,11 @@ MANUAL_SELECTS = [
 # Motion guard (on when /config/makera_companion/machine.json exists): 'on' / 'off'; attributes
 # board (name, machine rect), last_refusal {at, action, reason}.
 MANUAL_SENSORS = [
+    ("sensor", "tool_check", "Tool check", {"icon": "mdi:clipboard-check-outline", "attributes": "tool_check_info"}),
     ("sensor", "motion_guard", "Motion guard", {"icon": "mdi:shield-check", "attributes": "motion_guard_info",
                                                 "category": "diagnostic"}),
 ]
+MANUAL_TEXT = ("text", "physical_tool", "Physical tool", {"icon": "mdi:tools"})
 MANUAL_NUMBERS = [
     ("number", "spindle_speed", "Spindle speed", {"icon": "mdi:speedometer", "unit": "rpm"}),
 ]

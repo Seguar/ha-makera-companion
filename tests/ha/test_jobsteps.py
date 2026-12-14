@@ -129,7 +129,7 @@ async def test_upload_and_start_with_leveling(hass, machine, tmp_path, size):
                                  "play /sd/gcodes/board.cnc"]
 
 
-async def test_refusals(hass, machine, tmp_path):
+async def test_refusals(hass, machine, tmp_path, operator):
     (tmp_path / "board.cnc").write_text(GCODE)
     (tmp_path / "air.nc").write_text("G0 X1 Y1\n")
     with patch.object(CL, "CONTROL_PORT", machine.port):
@@ -145,7 +145,11 @@ async def test_refusals(hass, machine, tmp_path):
         with pytest.raises(HomeAssistantError, match="not waiting"):
             await call(hass, "confirm_tool_change")
         assert machine.received == []
-        await call(hass, "start_job", name="other.cnc", leveling=False)  # plain play is fine
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await call(hass, "start_job", name="other.cnc", leveling=False)
+        assert machine.lines == []
+        await operator.verify("T2")
+        await operator.call("makera_companion.start_job", name="other.cnc", leveling=False)
         assert machine.lines == ["play /sd/gcodes/other.cnc"]
         machine.lines.clear()
         t = time.time() + 1
@@ -159,7 +163,7 @@ async def test_refusals(hass, machine, tmp_path):
         assert machine.lines == []
 
 
-async def test_confirm_tool_change(hass, machine, tmp_path):
+async def test_confirm_tool_change(hass, machine, tmp_path, operator):
     with patch.object(CL, "CONTROL_PORT", machine.port):
         entry, hub = await _idle(hass, machine, tmp_path)
         machine.state = "Tool"
@@ -169,7 +173,11 @@ async def test_confirm_tool_change(hass, machine, tmp_path):
         with pytest.raises(HomeAssistantError, match="manual tool changer"):
             await call(hass, "confirm_tool_change")
         machine.functions = 1
-        await call(hass, "confirm_tool_change")
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await call(hass, "confirm_tool_change")
+        await operator.verify("T2")
+        assert tool_lines(machine) == []
+        await operator.call("makera_companion.confirm_tool_change")
         assert tool_lines(machine) == ["M490.2"]
         machine.state = "Idle"                                             # beacon still says Tool
         with pytest.raises(HomeAssistantError, match="not waiting"):
@@ -276,7 +284,7 @@ async def test_job_closes_when_no_file_plays(hass, machine, tmp_path, playing):
 SAME = "(T2: V-bit 30 deg)\n(T1: flat 0.8)\nG21 G90\nT2M6\nG0 X0 Y0 Z5\nG1 Z-0.1 F100\nG1 X10 Y20\nT1 M6\nG1 X30 Y20\nM30\n"
 
 
-async def test_start_refused_when_the_first_tool_is_already_in(hass, machine, tmp_path):
+async def test_start_refused_when_the_first_tool_is_already_in(hass, machine, tmp_path, operator):
     """The fake machine has T2 in the spindle; the file's first change is T2M6: without leveling the
     machine would neither ask for the tool nor measure it, so start_job (and the SD start button)
     refuse unless force is set."""
@@ -287,13 +295,18 @@ async def test_start_refused_when_the_first_tool_is_already_in(hass, machine, tm
         assert res["tools"] == [{"tool": 2, "line": 4, "name": "V-bit 30 deg"},
                                 {"tool": 1, "line": 8, "name": "flat 0.8"}]
         machine.lines.clear()
-        with pytest.raises(HomeAssistantError, match="T2 is already in the spindle"):
+        with pytest.raises(HomeAssistantError, match="controller reports T2 already active"):
             await call(hass, "start_job", name="same.cnc", leveling=False)
-        with pytest.raises(HomeAssistantError, match="T2 is already in the spindle"):
+        with pytest.raises(HomeAssistantError, match="controller reports T2 already active"):
             await hass.services.async_call("button", "press", {"entity_id": "button.makera_z1p_sd_start"},
                                            blocking=True)
         assert machine.lines == [] and not hub.tracker.job_active
-        await call(hass, "start_job", name="same.cnc", leveling=False, force=True)
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await call(hass, "start_job", name="same.cnc", leveling=False, force=True)
+        assert "V-bit 30 deg" in operator.check.attributes["label"]
+        await operator.verify("T2")
+        assert machine.lines == []
+        await operator.call("makera_companion.start_job", name="same.cnc", leveling=False, force=True)
         assert machine.lines == ["play /sd/gcodes/same.cnc"]
         assert hub.jobinfo.tool_at_start == 2 and hub.jobinfo.leveling is None
         await _changes_known(hub)

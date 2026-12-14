@@ -60,6 +60,8 @@ async def test_hidden_by_default(hass, machine):
     assert hub.manual is None
     assert hass.states.get("button.makera_z1p_jog_x_plus") is None
     assert hass.states.get("select.makera_z1p_sd_file") is None
+    assert hass.states.get("sensor.makera_z1p_tool_check") is None
+    assert hass.states.get("text.makera_z1p_physical_tool") is None
 
 
 async def press(hass, key):
@@ -88,7 +90,7 @@ async def test_manual_commands_exact_bytes(hass, machine):
         assert hub.tracker.manual_until > time.time()
 
 
-async def test_sd_list_and_start(hass, machine):
+async def test_sd_list_and_start(hass, machine, operator):
     with patch.object(CL, "CONTROL_PORT", machine.port):
         entry, hub = await setup(hass, machine)
         beacons(hub, "Idle", 2, time.time())
@@ -103,9 +105,13 @@ async def test_sd_list_and_start(hass, machine):
         await hass.services.async_call("select", "select_option",
                                        {"entity_id": "select.makera_z1p_sd_file", "option": "lg12-left.cnc"},
                                        blocking=True)
-        await press(hass, "sd_start")
-        # '?' first: the tool in the spindle (start refuses a file whose first change is to it)
-        assert machine.sent() == ["ls -s /sd/gcodes", "?", "play /sd/gcodes/lg12-left.cnc"]
+        with pytest.raises(HomeAssistantError, match="physical tool check"):
+            await press(hass, "sd_start")
+        assert "contents unknown" in operator.check.attributes["options"]
+        await operator.verify("T2")
+        assert machine.sent() == ["ls -s /sd/gcodes", "?"]
+        await operator.call("button.press", entity_id="button.makera_z1p_sd_start")
+        assert machine.sent() == ["ls -s /sd/gcodes", "?", "?", "play /sd/gcodes/lg12-left.cnc"]
         with pytest.raises(Exception):
             await hass.services.async_call("select", "select_option",
                                            {"entity_id": "select.makera_z1p_sd_file", "option": "../x.nc"},

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Makera Companion · Local tool check walkthrough</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground,CanvasText);font:14px/1.45 var(--font-sans,system-ui,sans-serif)}
+main{max-width:740px;margin:auto}
+p,h2{margin:0}
+button,input{font:inherit;color:inherit;border:1px solid var(--border,GrayText);border-radius:var(--radius,9px);padding:10px 14px;background:transparent}
+button{font-weight:550;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--ring,Highlight);outline-offset:2px}
+button:hover:not(:disabled){border-color:currentColor}
+button:disabled{cursor:default;opacity:.45}
+small,.muted{color:var(--muted-foreground,GrayText);font-size:13px}
+.flex{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.plain{border:0;padding:5px 0;font-size:13px;text-decoration:underline;text-underline-offset:3px}
+nav{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0 12px}
+nav button{font-size:13px;line-height:1.3;padding:10px 5px}
+nav button[aria-pressed=true]{background:color-mix(in srgb,var(--primary,Highlight) 10%,transparent);color:var(--foreground,CanvasText);border-color:var(--primary,Highlight)}
+section{border:1px solid var(--border,GrayText);border-radius:var(--radius,12px);padding:16px;background:var(--card,Canvas)}
+h2{font-size:18px;letter-spacing:-.025em;line-height:1.3}
+#status{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px}
+#status:before{content:"";display:inline-block;width:8px;height:8px;border-radius:100%;background:var(--warning,DarkOrange)}
+#status[data-state=verified]:before,#status[data-state=sent]:before{background:var(--success,MediumSeaGreen)}
+#status[data-state=blocked]:before{background:var(--destructive,IndianRed)}
+#meta{margin:6px 0 15px;overflow-wrap:anywhere}
+.detail{display:grid;grid-template-columns:1fr auto;align-items:start;gap:14px;border-block:1px solid var(--border,GrayText);padding:14px 0}
+#tool{display:block;font-size:16px;margin-bottom:4px}
+#code{display:block;letter-spacing:.06em;font:600 23px/1.3 var(--font-mono,monospace);font-variant-numeric:tabular-nums}
+.codebox{text-align:right}
+#timer{font-variant-numeric:tabular-nums}
+#feedback{margin-top:13px}
+label{display:block;font-weight:600;font-size:13px;margin:12px 0 6px}
+.entry{display:flex;gap:8px;flex-wrap:wrap}
+input{min-width:120px;width:0;flex:1 1 156px;font:15px var(--font-mono,monospace);padding:10px 11px}
+.primary{background:var(--primary,Highlight);color:var(--primary-foreground,HighlightText);border-color:transparent}
+.entry button{flex:1 0 auto}
+#retry{width:100%;margin-top:12px}
+#foot{margin-top:9px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#wire{font-size:13px;font-weight:600}
+.note{margin:11px 0 2px}
+[hidden]{display:none!important}
+@media(max-width:420px){section{padding:13px}h2{font-size:16px}.detail{gap:9px}#tool{font-size:15px}#code{font-size:19px}.entry button{padding:10px}#feedback{min-height:0}nav button{font-size:12px}.entry input{flex-basis:100%;width:100%}}
+</style>
+</head>
+<body>
+<main>
+  <div class="flex">
+    <small><b>Offline simulation</b> · Z1 Pro · No machine connection</small>
+    <button class="plain" id="reset">Restart example</button>
+  </div>
+  <nav aria-label="Tool check examples">
+    <button data-case="0" aria-pressed="true">Probe at start</button>
+    <button data-case="1" aria-pressed="false">Bit change</button>
+    <button data-case="2" aria-pressed="false">Empty collet</button>
+  </nav>
+  <section aria-labelledby="action">
+    <div class="flex">
+      <h2 id="action">Start job</h2>
+      <span id="status" role="status">Awaiting inspection</span>
+    </div>
+    <p id="meta" class="muted"></p>
+    <div class="detail">
+      <div><strong id="tool"></strong><p id="reason"></p></div>
+      <div class="codebox"><small id="codeLabel">Check code</small><b id="code"></b><small id="timer"></small></div>
+    </div>
+    <p id="feedback" aria-live="polite"></p>
+    <div id="inspect">
+      <label for="entry">Physical tool</label>
+      <div class="entry">
+        <input id="entry" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Tool ID and code" aria-describedby="feedback">
+        <button id="record" class="primary">Record check</button>
+        <button id="empty">Empty</button>
+      </div>
+    </div>
+    <button id="retry" disabled>Start job after tool check</button>
+    <div id="foot">
+      <span id="wire" role="status">No motion commands</span>
+      <div class="flex"><button class="plain" id="expire">Simulate timeout</button><button class="plain" id="cancel">Cancel</button></div>
+    </div>
+  </section>
+  <p class="note muted">A camera can help with inspection. The operator still needs to check the exact bit and seating in person.</p>
+</main>
+<script>
+"use strict";
+const cases = [
+  {action:"Start job", file:"survey.cnc", settings:"Leveling 6 × 7 · 5 mm clearance", tool:"T0", label:"Wired Z probe",
+   reason:"The controller already reports T0. Leveling could start without asking for the probe.",
+   observe:"In this example you found the wired probe connected and its cable clear. Enter T0, a space and the code.",
+   retry:"Start job after tool check", result:"The simulated Z1 passed the second status check. It received one leveling request followed by one file start.", wire:"1 leveling request · 1 file start"},
+  {action:"Confirm tool change", file:"cut.cnc", settings:"Waiting in Tool · T0 → T2", tool:"T2", label:"30° V-bit · 0.1 mm tip",
+   reason:"The live prompt requests T2. The probe check from the last step cannot authorize this change.",
+   observe:"In this example the fitted bit matches the setup sheet and is seated correctly. Enter T2, a space and the code.",
+   retry:"Confirm tool change", result:"The simulated Z1 still requested T2. It received one tool confirmation. A later prompt needs a fresh check.", wire:"1 tool confirmation"},
+  {action:"Start selected file", file:"board.cnc", settings:"SD file · No leveling", tool:"T5", label:"Controller report only",
+   reason:"The controller remembers T5, but you see an empty collet. The tool number alone cannot detect this mismatch.",
+   observe:"Select Empty to discard this request. A person who falsely confirms T5 could still authorize it.",
+   retry:"Start selected file", result:"This illustrates a false attestation. The software cannot tell that the collet is empty. The simulated file would have started.", wire:"1 simulated start after a false check"}
+];
+const el = id => document.getElementById(id);
+let index = 0, step, deadline, code;
+function show(state, text) {
+  step = state;
+  const c = cases[index], pending = state === "awaiting", ready = state === "verified";
+  el("status").dataset.state = state;
+  el("status").textContent = {awaiting:"Awaiting inspection",verified:"Verified once",blocked:"Start withheld",sent:"Simulation complete"}[state];
+  if (state === "blocked" && index === 1) el("status").textContent = "Confirmation withheld";
+  el("feedback").textContent = text;
+  el("wire").textContent = state === "sent" ? c.wire : "No motion commands";
+  el("inspect").hidden = !pending;
+  el("entry").value = "";
+  el("retry").hidden = !(pending || ready);
+  el("retry").disabled = !ready;
+  el("retry").classList.toggle("primary",ready);
+  el("retry").textContent = c.retry;
+  el("cancel").hidden = el("expire").hidden = !(pending || ready);
+  el("codeLabel").textContent = pending ? "Check code" : ready ? "Time to retry" : "Check closed";
+  el("code").textContent = pending ? code : ready ? "01:00" : "—";
+  el("timer").textContent = "";
+  deadline = performance.now() + (pending ? 120000 : 60000);
+  clock();
+}
+function start(n) {
+  index = n;
+  const c = cases[n];
+  code = String(Math.floor(Math.random() * 1000000)).padStart(6,"0");
+  document.querySelectorAll("[data-case]").forEach((b,i) => b.setAttribute("aria-pressed",String(i === n)));
+  el("action").textContent = c.action;
+  el("meta").textContent = c.file + " · " + c.settings;
+  el("tool").textContent = c.tool + " · " + c.label;
+  el("reason").textContent = c.reason;
+  show("awaiting",c.observe);
+}
+function clock() {
+  if (step !== "awaiting" && step !== "verified") return;
+  const s = Math.ceil((deadline - performance.now()) / 1000);
+  if (s <= 0) { expire(); return; }
+  const time = String(Math.floor(s/60)).padStart(2,"0") + ":" + String(s%60).padStart(2,"0");
+  el(step === "awaiting" ? "timer" : "code").textContent = time;
+}
+function expire() { show("blocked","The check expired. Request the action again for a fresh code."); }
+function cancel() { show("blocked","Check cancelled. Inspect the spindle again before requesting a new check."); }
+function record() {
+  clock();
+  if (step !== "awaiting") return;
+  const value = el("entry").value.trim().toUpperCase();
+  if (value === "CANCEL" || value === "EMPTY") { cancel(); return; }
+  if (value !== cases[index].tool + " " + code) {
+    show("blocked","Tool or code mismatch. This check was discarded. Restart the example to try again.");
+    return;
+  }
+  show("verified","Inspection recorded. The machine is still waiting. Review the request, then repeat it once within 60 seconds or cancel.");
+}
+el("retry").onclick = () => { clock(); if (step === "verified") show("sent",cases[index].result); };
+el("record").onclick = record;
+el("entry").onkeydown = e => { if (e.key === "Enter") record(); };
+el("empty").onclick = el("cancel").onclick = cancel;
+el("expire").onclick = expire;
+el("reset").onclick = () => start(index);
+document.querySelectorAll("[data-case]").forEach(b => b.onclick = () => start(Number(b.dataset.case)));
+start(0);
+setInterval(clock,500);
+</script>
+</body>
+</html>

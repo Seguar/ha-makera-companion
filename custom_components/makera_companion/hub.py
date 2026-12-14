@@ -188,6 +188,8 @@ class MakeraHub:
             return
         self.stopped = True
         self.ready = False
+        if self.manual:
+            self.manual.tool_check.clear()
         if self.tier2:
             await self.tier2.stop()
         if self.controls:
@@ -287,6 +289,8 @@ class MakeraHub:
     def on_beacon(self, b, now):
         if not self.ready or b.name != self.name:
             return
+        if self.manual and (self.ip, self.port) != (b.ip, b.port):
+            self.manual.disconnected()
         self.ip, self.port = b.ip, b.port
         self.last_beacon = now
         state = b.state if b.state is not None else self._polled_state()
@@ -301,7 +305,13 @@ class MakeraHub:
     @callback
     def _on_state(self, state, now):
         prev, was_active = self.tracker.state, self.tracker.job_active
+        if self.manual and prev != state:
+            self.manual.tool_check.clear()
+            if state == "Alarm":
+                self.manual.cancel_start()
         if not self.tracker.online(now):
+            if self.manual:
+                self.manual.disconnected()
             self._online_since = now               # first beacon of an online spell
         events = self.tracker.beacon(state, now)
         if self.heightmap and self.tracker.program_restarted(prev, state, was_active):
@@ -337,6 +347,8 @@ class MakeraHub:
     def _tick(self, _now):
         now = time.time()
         events = self.tracker.tick(now)
+        if self.manual:
+            self.manual.tool_check.tick()
         self._emit(events)
         if self.status is not None and (not self.tracker.online(now) or not (self.tier2 and self.tier2.fresh())):
             self.status = None
@@ -350,6 +362,8 @@ class MakeraHub:
     def set_status(self, parsed):
         if self.stopped:
             return
+        if self.manual:
+            self.manual.tool_check.observe(parsed)
         if parsed and parsed.get("progress") and parsed.get("file_elapsed_s") and self.tracker.job_active:
             p, el = parsed["progress"], parsed["file_elapsed_s"]
             if 0 < p < 100:
@@ -463,5 +477,6 @@ class MakeraHub:
             **(self.zlog.doc(self._board_name()) if self.tier2_enabled else {}),
             **(self.jobinfo.doc() if self.jobinfo else {}),
             **(self.manual.guard.doc() if self.manual else {}),
+            **(self.manual.tool_check.doc() if self.manual else {}),
             **(self.heightmap.doc() if self.heightmap else {}),
         }

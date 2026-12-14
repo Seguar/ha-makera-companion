@@ -18,7 +18,7 @@ from .hub import MakeraHub
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.EVENT, Platform.CAMERA,
              Platform.BUTTON, Platform.LIGHT, Platform.FAN, Platform.SWITCH,
-             Platform.SELECT, Platform.NUMBER, Platform.IMAGE]
+             Platform.SELECT, Platform.NUMBER, Platform.IMAGE, Platform.TEXT]
 
 type MakeraConfigEntry = ConfigEntry[MakeraHub]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)

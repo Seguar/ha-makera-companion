@@ -35,5 +35,7 @@ class MakeraManualSelect(MakeraEntity, SelectEntity):
         m = self.hub.manual
         if option not in self.options:
             raise ValueError(f"unknown option {option!r}")
+        if self.key == "sd_file" and option != m.selected:
+            m.tool_check.clear()
         setattr(m, {"jog_step": "step", "jog_speed": "speed", "sd_file": "selected"}[self.key], option)
         self.hub.notify()

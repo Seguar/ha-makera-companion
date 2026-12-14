@@ -1,5 +1,4 @@
-"""Services for an agent (or automation) to run a whole job; they need the advanced 'manual'
-option. upload_file -> set_work_origin (optional) -> start_job -> confirm_tool_change."""
+"""Manual job services. Starts and tool confirmations can require an operator in HA."""
 import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
@@ -23,6 +22,7 @@ SCHEMAS = {
                              vol.Optional("force", default=False): cv.boolean,
                              vol.Optional("force_motion", default=False): cv.boolean}),
     "check_job": vol.Schema({**BASE, vol.Required("name"): cv.string,
+                             vol.Optional("test_cancel", default=False): cv.boolean,
                              vol.Optional("overlap", default=False): cv.boolean,
                              vol.Optional("leveling", default=True): cv.boolean,
                              vol.Optional("points_x"): vol.All(vol.Coerce(int), vol.Range(min=2, max=15)),
@@ -70,17 +70,18 @@ async def _start(call):
     d = call.data
     return await _manual(call.hass, call).start_job(d["name"], d["leveling"], d.get("points_x"),
                                                     d.get("points_y"), d["clearance"], d["force"],
-                                                    d["force_motion"], d["overlap"])
+                                                    d["force_motion"], d["overlap"], context=call.context)
 
 
 async def _check(call):
     d = call.data
     return await _manual(call.hass, call).check_job(d["name"], d["leveling"], d.get("points_x"),
-                                                    d.get("points_y"), d["clearance"], d["overlap"])
+                                                    d.get("points_y"), d["clearance"], d["overlap"],
+                                                    test_cancel=d["test_cancel"])
 
 
 async def _confirm(call):
-    await _manual(call.hass, call).confirm_tool_change()
+    await _manual(call.hass, call).confirm_tool_change(call.context)
 
 
 async def _board(call):

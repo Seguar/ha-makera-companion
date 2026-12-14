@@ -80,8 +80,12 @@ class Controls:
         try:
             async with self.lock, Session(self.hub.ip, self.allowed) as s:
                 st = await s.status()
+                if self.hub.manual:
+                    self.hub.manual.tool_check.observe(st)
                 diag = await s.diagnose()
         except (OSError, asyncio.TimeoutError, PermissionError) as err:
+            if self.hub.manual:
+                self.hub.manual.tool_check.clear()
             if not quiet:
                 raise HomeAssistantError(f"Makera: cannot read the machine: {err}") from err
             _LOGGER.debug("controls refresh failed: %s", err)
@@ -136,6 +140,8 @@ class Controls:
         if not (self.allowed() and t.job_active and t.state in ("Run", "Tool")):
             return False
         in_tool = t.state == "Tool"
+        if self.hub.manual:
+            self.hub.manual.tool_check.clear()
 
         async def seq(s):
             st = await s.status() or {}
@@ -144,6 +150,9 @@ class Controls:
             await s.command("suspend")
         await self._do(seq)
         self.hold_in_tool = in_tool
+        if self.hub.manual:
+            self.hub.manual.tool_check.clear()
+            self.hub.notify()
         self.pause_pending_until = time.time() + PAUSE_WAIT_S
         t.hold(time.time() + PAUSE_HOLD_S)
         self.hub.save_soon()
@@ -182,12 +191,15 @@ class Controls:
         self.paused_rpm = None
         self.hold_in_tool = False
         self.hub.save_soon()
+        self.hub.notify()
         _LOGGER.info("resume sent")
 
     async def emergency_stop(self):
         """Ctrl-X, as Makera Studio's Stop: the firmware halts at once and drops the job (Alarm,
         reason 'manual'). Not reversible; clear it with Unlock (manual option), Studio or the
         machine. Sent on its own connection, so it never waits behind another command."""
+        if self.hub.manual:
+            self.hub.manual.cancel_start()
         if not self.can("estop"):
             raise HomeAssistantError("Makera: emergency stop needs the machine online and not already in Alarm")
         try:
@@ -218,6 +230,8 @@ class Controls:
             self.hub.notify()
 
     async def stop_job(self):
+        if self.hub.manual:
+            self.hub.manual.cancel_start()
         if not self.can("stop"):
             raise HomeAssistantError("Makera: no job to stop")
         in_tool = self.hub.tracker.state == "Tool" or self.hold_in_tool

@@ -138,3 +138,35 @@ def tool_changes(gcode: str):
         if change and selected is not None and selected >= 0:
             out.append((idx, selected))
     return out
+
+
+# The Z1 checks for M6 and T in the *same* command. The looser tool_changes()
+# used for display (including a standalone T followed by M6) cannot prove a prompt.
+_CHANGE = re.compile(r"(?:T([0-9]{1,4})[ \t]*M0?6|M0?6[ \t]*T([0-9]{1,4}))")
+_PREAMBLE = re.compile(r"(?:(?:G(?:17|21|40|49|54|80|90|94)|M0?5)[ \t]*)+")
+
+
+def tool_path(gcode: str):
+    """Return (first guaranteed change before use, first spindle start on initial tool,
+    first spindle start on an explicitly selected probe). The latter two are line numbers.
+    Only uncomplicated Z1 tool commands can establish that a cutter replaced the probe.
+    """
+    first = initial_spin = probe_spin = selected = None
+    preamble = True
+    for no, raw in enumerate(gcode.split("\n"), 1):
+        line = _strip(raw).strip(" \t\r")
+        if not line:
+            continue
+        if preamble and _PREAMBLE.fullmatch(line):
+            continue
+        if change := _CHANGE.fullmatch(line):
+            selected = int(change[1] or change[2])
+            if preamble:
+                first = selected
+        elif re.search(r"M\s*0*[34](?![0-9])", line, re.I):
+            if selected is None:
+                initial_spin = initial_spin or no
+            elif selected in (0, 8888, 9999):
+                probe_spin = probe_spin or no
+        preamble = False
+    return first, initial_spin, probe_spin

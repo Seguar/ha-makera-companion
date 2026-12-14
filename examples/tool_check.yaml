@@ -1,0 +1,96 @@
+# Standalone native Lovelace card. Use the IDs for the intended machine.
+# Manual control must already be enabled. The camera is optional and cannot verify a bit.
+type: vertical-stack
+cards:
+  - type: entities
+    title: Spindle inspection
+    show_header_toggle: false
+    entities:
+      - entity: sensor.makera_z1p_tool_check
+      - entity: sensor.makera_z1p_tool_current
+        name: Controller reports
+      - entity: sensor.makera_z1p_tool_wanted
+        name: Requested at tool change
+      - type: conditional
+        conditions:
+          - entity: sensor.makera_z1p_state
+            state: Tool
+          - entity: sensor.makera_z1p_tool_check
+            state: idle
+        row:
+          entity: button.makera_z1p_confirm_tool_change
+          name: Request a tool check
+  - type: conditional
+    conditions:
+      - condition: or
+        conditions:
+          - condition: state
+            entity: sensor.makera_z1p_tool_check
+            state: awaiting
+          - condition: state
+            entity: sensor.makera_z1p_tool_check
+            state: verified
+    card:
+      type: vertical-stack
+      cards:
+        - type: markdown
+          content: |
+            {% set check = 'sensor.makera_z1p_tool_check' %}
+            **{{ state_attr(check, 'action') }}**
+
+            {{ state_attr(check, 'options') or '' }}
+
+            **{{ state_attr(check, 'tool') }}** · {{ state_attr(check, 'instructions') }}
+
+            {% if state_attr(check, 'test_only') %}
+            Dry run only. No job is queued.
+            {% elif is_state(check, 'awaiting') %}
+            Inspect in person. Enter the tool you see, a space and code **{{ state_attr(check, 'code') }}**.
+            If empty or uncertain, enter **cancel**.
+            {% else %}
+            Recorded. No motion command sent. Review the request and press **{{ state_attr(check, 'retry') }}** only when ready.
+            Enter **cancel** to discard the check.
+            {% endif %}
+
+            Expires at {{ as_timestamp(state_attr(check, 'expires_at'), 0) | timestamp_custom('%H:%M:%S') }}.
+        - type: entities
+          show_header_toggle: false
+          entities:
+            - type: attribute
+              entity: sensor.makera_z1p_tool_check
+              attribute: file
+              name: Program
+            - type: attribute
+              entity: sensor.makera_z1p_tool_check
+              attribute: label
+              name: Compare to setup sheet
+            - entity: text.makera_z1p_physical_tool
+        - type: conditional
+          conditions:
+            - condition: state
+              entity: sensor.makera_z1p_tool_check
+              state: verified
+          card:
+            type: entities
+            show_header_toggle: false
+            entities:
+              - type: conditional
+                conditions:
+                  - entity: button.makera_z1p_start_after_check
+                    state_not: unavailable
+                row:
+                  entity: button.makera_z1p_start_after_check
+              - type: conditional
+                conditions:
+                  - entity: sensor.makera_z1p_state
+                    state: Tool
+                row:
+                  entity: button.makera_z1p_confirm_tool_change
+              - type: conditional
+                conditions:
+                  - entity: sensor.makera_z1p_state
+                    state: Idle
+                  - entity: button.makera_z1p_start_after_check
+                    state: unavailable
+                row:
+                  entity: button.makera_z1p_sd_start

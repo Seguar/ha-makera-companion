@@ -75,6 +75,10 @@ check_job:
       example: board.cnc
       selector:
         text:
+    test_cancel:
+      default: false
+      selector:
+        boolean:
     overlap:
       default: false
       selector:
