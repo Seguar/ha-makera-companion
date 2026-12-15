@@ -46,8 +46,14 @@ marks. All pictures come from the integration's own drawing code via
 
 ## Install
 
-**HACS:** HACS → ⋮ → Custom repositories → add `https://github.com/Seguar/ha-makera-companion`
-(type Integration) → install **Makera Companion** → restart Home Assistant.
+**Marketplace (Home Assistant 2026.11 and newer):** Settings → Marketplace → **Add from link**
+→ enter `https://github.com/Seguar/ha-makera-companion` → install **Makera Companion** →
+restart Home Assistant. This link opens the same page:
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Seguar&repository=ha-makera-companion&category=integration)
+
+**HACS (Home Assistant before 2026.11):** HACS → ⋮ → Custom repositories → add the same
+address (type Integration) → install **Makera Companion** → restart Home Assistant.
 
 **Manual:** copy `custom_components/makera_companion` into `/config/custom_components/` and
 restart Home Assistant.

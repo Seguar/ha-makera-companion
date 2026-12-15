@@ -1,10 +1,17 @@
 {
   "domain": "makera_companion",
   "name": "Makera Companion",
+  "categories": [
+    "computers_network.printers",
+    "diy_makers"
+  ],
   "codeowners": [
     "@Seguar"
   ],
   "config_flow": true,
+  "connectivity": [
+    "network"
+  ],
   "documentation": "https://github.com/Seguar/ha-makera-companion",
   "integration_type": "device",
   "iot_class": "local_push",
