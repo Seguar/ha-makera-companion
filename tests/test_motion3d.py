@@ -49,6 +49,7 @@ class Motion3D(unittest.TestCase):
         for i in range(150_000 - sim.moves):
             sim.move(1, x=10 + i % 80, y=10 + i // 80 * .05)
         self.assertEqual(len(sim.trace), 150_000)
-        start = time.perf_counter()
+        # Processor time, not wall time: on a busy machine the wall time says nothing.
+        start = time.process_time()
         self.picture(sim).load()
-        self.assertLess(time.perf_counter() - start, 3)
+        self.assertLess(time.process_time() - start, 3)
