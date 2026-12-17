@@ -257,6 +257,19 @@ def test_record_files_and_picture(tmp_path):
     assert R.load(d, "A B") is None and R.load(d, "A-B")["name"] == "A-B"
 
 
+def test_the_picture_text_uses_the_font_that_comes_with_the_integration():
+    """Home Assistant's image has no fonts, and Pillow's own has no × or µ: on a real
+    installation the title came out tiny and '100 × 150 mm' with a box in it."""
+    for bold, style in ((False, "Book"), (True, "Bold")):
+        font = V._font(34, bold)
+        assert font.getname() == ("DejaVu Sans", style)
+        assert font.path.startswith(V.FONTS) and V.FONTS.endswith("makera_companion/fonts")
+        assert font.size == 34
+        missing = bytes(font.getmask("\uffff"))
+        for ch in "×µ·%Ж":
+            assert bytes(font.getmask(ch)) != missing, ch
+
+
 def test_picture_without_a_scan_or_without_heights():
     cal = calib()
     m = B.mosaic([(y, frame(y)) for y in B.stops(cal, RECT, views=1)], cal, RECT)

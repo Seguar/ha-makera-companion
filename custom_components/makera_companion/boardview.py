@@ -3,8 +3,11 @@ the probed heights on it, the same as a relief, and a strip of the earlier recor
 
 All inputs are on the pixel grid of boardscan.mosaic(): row 0 at the highest Y, X to the right.
 """
+import functools
 import math
+import os
 
+FONTS = os.path.join(os.path.dirname(__file__), "fonts")
 BG = (18, 20, 26)
 PANEL = (27, 30, 38)
 INK = (232, 235, 240)
@@ -26,14 +29,15 @@ def colour(t):
     return stops[i] * (1 - w) + stops[i + 1] * w
 
 
+@functools.lru_cache(maxsize=32)
 def _font(size, bold=False):
+    """The font that comes with the integration: Home Assistant's image has none, and the font
+    built into Pillow has no × or µ and only Latin letters."""
     from PIL import ImageFont
-    for name in (("DejaVuSans-Bold.ttf",) if bold else ()) + ("DejaVuSans.ttf",):
-        try:
-            return ImageFont.truetype(name, size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.truetype(os.path.join(FONTS, "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"), size)
+    except OSError:
+        return ImageFont.load_default(size=size)
 
 
 def _um(mm):
