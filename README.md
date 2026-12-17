@@ -312,6 +312,12 @@ Notes:
   message can carry all three. Before the job's map is read it has no map; its live stream is
   the plain camera. With timelapse source `camera` each timelapse frame is made the same way,
   so the video replays the toolpath and keeps the height map.
+- **Apple Home:** both cameras give Home Assistant a stream source (their own MJPEG stream in
+  Home Assistant), so the HomeKit Bridge integration can show live video and not only
+  snapshots. Add the camera as its own HomeKit entry in accessory mode, and do not tick it
+  under "Cameras that support native H.264 streams" (video codec `copy`): the source is MJPEG
+  at 640 × 480, and HomeKit's ffmpeg has to convert it. While someone watches, the one camera
+  connection to the machine stays open, as with any other viewer.
 
 - **Board record** (manual control; `image.makera_z1p_board_record`): one picture per board with
   three views. *Camera*: the whole board from above, put together from camera frames taken at

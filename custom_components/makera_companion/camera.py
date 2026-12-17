@@ -14,6 +14,7 @@ import aiohttp
 from aiohttp import web
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .entities import CAMERA, JOB_VIEW
 from .entity import MakeraEntity
@@ -33,6 +34,19 @@ LINGER_S = 15.0                  # keep the connection this long after the last 
 
 def camera_url(ip, port=CAMERA_PORT):
     return f"ws://{ip}:{port}{CAMERA_PATH}"
+
+
+def own_address(hass):
+    """Home Assistant's own address for a program it starts itself (the ffmpeg of HomeKit).
+    The loopback address where Home Assistant listens on it: the internal URL can be a name,
+    like homeassistant.local, that does not resolve inside Home Assistant's container."""
+    http = getattr(hass, "http", None)
+    if http is not None and (not http.server_host or {"0.0.0.0", "127.0.0.1"} & set(http.server_host)):
+        return f"{'https' if http.ssl_certificate else 'http'}://127.0.0.1:{http.server_port}"
+    try:
+        return get_url(hass, allow_external=False)
+    except NoURLAvailableError:
+        return None
 
 
 class CameraFeed:
@@ -164,6 +178,19 @@ class MakeraCamera(MakeraEntity, Camera):
             return None
         finally:
             self.feed.unsubscribe(q)
+
+    async def stream_source(self):
+        """For HomeKit and other users of ffmpeg: this camera's MJPEG stream as Home Assistant
+        serves it, so the machine still sees the one shared connection. The address carries
+        the camera's access token, which Home Assistant renews every few minutes and checks
+        only when a viewer connects. The STREAM feature stays off: the dashboard keeps the
+        plain MJPEG view."""
+        if not self.feed or not self.available or not self.access_tokens:
+            return None
+        base = own_address(self.hass)
+        if base is None:
+            return None
+        return f"{base}/api/camera_proxy_stream/{self.entity_id}?token={self.access_tokens[-1]}"
 
     async def handle_async_mjpeg_stream(self, request):
         if not self.feed or not self.available:
