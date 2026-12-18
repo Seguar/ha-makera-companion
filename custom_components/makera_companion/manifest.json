@@ -16,6 +16,6 @@
   "integration_type": "device",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/Seguar/ha-makera-companion/issues",
-  "requirements": [],
-  "version": "0.5.3"
+  "requirements": ["numpy"],
+  "version": "0.5.4"
 }

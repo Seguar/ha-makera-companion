@@ -324,8 +324,8 @@ Notes:
   several bed positions, with the board outline and the newest cutting areas. *Heights*: every
   height the machine probed on the board, as one colour map with contour lines and the probed
   points (suspicious ones circled). *Relief*: the same surface in 3D with the photo on it, the
-  heights enlarged. Under them, the earlier scans of the same board. The record needs numpy,
-  which the Home Assistant OS and Container images include.
+  heights enlarged. Under them, the earlier scans of the same board. The record needs numpy;
+  Home Assistant installs it with the integration where it is not there already.
 
   ![Board record](docs/images/board_record.png)
 

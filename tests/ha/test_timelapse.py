@@ -3,6 +3,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import threading
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -119,8 +120,15 @@ async def test_frames_of_a_failed_video_are_kept_for_a_week(hass, tmp_path):
         d.mkdir(parents=True)
         for n in range(1, 6):
             (d / f"f{n:05d}.jpg").write_bytes(b"x")
-    with patch.object(T.shutil, "which", return_value=None):       # no ffmpeg: the frames stay
+    seen = []
+
+    def no_ffmpeg(name):
+        seen.append(threading.current_thread())
+        return None
+    with patch.object(T.shutil, "which", no_ffmpeg):                # no ffmpeg: the frames stay
         await tl._encode(str(kept), time.time())
+    # The search along PATH reads the disk, so it must not run on the event loop.
+    assert seen and threading.main_thread() not in seen
     assert (kept / T.KEPT).exists()
     old = time.time() - 2 * T.ORPHAN_S
     for d in (kept, orphan):

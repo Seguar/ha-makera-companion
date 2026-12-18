@@ -152,7 +152,7 @@ class Timelapse:
                     mon.name if mon else None, map_png)
             except Exception as err:  # noqa: BLE001 - fall back to the plain camera video
                 _LOGGER.warning("timelapse: job view frames failed (%s); plain frames used", err)
-        binary = shutil.which("ffmpeg")
+        binary = await hass.async_add_executor_job(shutil.which, "ffmpeg")
         if not binary:
             await hass.async_add_executor_job(_keep_frames, frames_dir)
             _LOGGER.warning("timelapse: ffmpeg not found; frames kept for a week in %s", frames_dir)
@@ -171,7 +171,7 @@ class Timelapse:
             await hass.async_add_executor_job(_keep_frames, frames_dir)
             _LOGGER.warning("timelapse: ffmpeg timed out; frames kept for a week in %s", frames_dir)
             return
-        if proc.returncode != 0 or not os.path.exists(out):
+        if proc.returncode != 0 or not await hass.async_add_executor_job(os.path.exists, out):
             await hass.async_add_executor_job(_keep_frames, frames_dir)
             _LOGGER.warning("timelapse: ffmpeg failed (%s): %s; frames kept for a week in %s",
                             proc.returncode, err.decode(errors="replace")[-300:], frames_dir)
@@ -408,7 +408,7 @@ class Z1Timelapse:
 
     async def _encode(self, work, files, start, seconds):
         hass = self.hub.hass
-        binary = shutil.which("ffmpeg")
+        binary = await hass.async_add_executor_job(shutil.which, "ffmpeg")
         if not binary:
             _LOGGER.warning("z1 timelapse: ffmpeg not found")
             return
@@ -430,7 +430,7 @@ class Z1Timelapse:
             proc.kill()
             _LOGGER.warning("z1 timelapse: ffmpeg timed out")
             return
-        if proc.returncode != 0 or not os.path.exists(out):
+        if proc.returncode != 0 or not await hass.async_add_executor_job(os.path.exists, out):
             _LOGGER.warning("z1 timelapse: ffmpeg failed (%s): %s", proc.returncode,
                             err.decode(errors="replace")[-300:])
             return

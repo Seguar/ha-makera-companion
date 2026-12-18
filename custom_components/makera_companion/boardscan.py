@@ -1,7 +1,7 @@
 """Board record, the HA-free part: a picture of the whole board from above, built from camera
 frames taken at several bed positions; the probed heights as one surface on that picture; and
-how the board sits compared with an earlier picture. Needs numpy and Pillow (both in Home
-Assistant); imported only when used.
+how the board sits compared with an earlier picture. Needs numpy (a requirement in the manifest)
+and Pillow (part of Home Assistant); imported only when used.
 
 Coordinates. "Bed" X/Y are machine X/Y of the spindle when it stands over a point of the bed, so
 a point of the board keeps its bed coordinates while the bed moves. The camera is fixed to the
