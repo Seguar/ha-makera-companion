@@ -108,6 +108,37 @@ async def test_height_map_stable(hass, machine, tmp_path):
         assert len([1 for e, _ in events if e == "height_map"]) == 1
 
 
+async def test_height_map_long_probing(hass, machine, tmp_path):
+    """A grid still filling past POLL_FOR_S is followed to its end by the poll (LG19 2026-12-20:
+    a 15 x 15 map, ~16 min, was stored with 13 of 15 rows when the 900 s ran out)."""
+    with patch.object(CL, "CONTROL_PORT", machine.port), patch.object(HM, "POLL_S", 0.1), \
+         patch.object(HM, "START_DELAY_S", 0), patch.object(HM, "STABLE_S", 30.0), \
+         patch.object(HM, "POLL_FOR_S", 6.0):
+        entry, hub = await setup(hass, machine, heightmap=True)
+        hub.heightmap.root = str(tmp_path)
+        events = []
+        async_dispatcher_connect(hass, hub.signal_event, callback(lambda et, a: events.append((et, a))))
+        t = beacons(hub, "Idle", 2, time.time())
+        hub.heightmap.start()
+        assert await wait_for(lambda: hub.heightmap.info is not None)
+        machine.grid = ROW0
+        machine.state = "Run"
+        t0 = time.time()
+        beacons(hub, "Run", 40, t)
+        # the first read waits ~3 s for the job-file read, so the first row is seen inside POLL_FOR_S
+        assert await wait_for(lambda: len(hub.heightmap.info["grid"]["y"]) == 1)
+        assert time.time() - t0 < 5.5
+        await asyncio.sleep(max(0.0, 8.0 - (time.time() - t0)))    # 2 s past POLL_FOR_S, still probing
+        assert not any(e == "height_map" for e, _ in events)
+        machine.grid = NEW                          # the last rows
+        assert await wait_for(lambda: hub.heightmap.grid == HM.parse_grid(NEW))    # read by the poll
+        assert not any(e == "height_map" for e, _ in events)     # not final yet: no tool change, not stable
+        hub.heightmap.on_event("tool_change")
+        assert await wait_for(lambda: any(e == "height_map" for e, _ in events))
+        hm = [a for e, a in events if e == "height_map"]
+        assert len(hm) == 1 and len(hub.heightmap.info["grid"]["y"]) == 5
+
+
 async def test_height_map_after_restart(hass, machine, tmp_path):
     """Stopped at a tool prompt, the file started again within the job's end window: the new
     probing is read and announced too (2026-12-12, probe-repeat2.cnc)."""

@@ -98,7 +98,9 @@ Notes:
 - **Height map:** the grid is read when the machine comes online and, during a job, every
   20 s while the machine probes the job's area (it fills the grid row by row). The image and
   sensor follow each row; the job event `height_map` fires once the grid is complete: at the
-  next tool change, after 90 s without changes, or when the job ends. Only a map probed in
+  next tool change, after 90 s without changes, or when the job ends. The first row must
+  appear within 15 min of the job start; after that the grid is followed for as long as rows
+  keep arriving (a 15 × 15 map takes about 16 min), at most 3 h. Only a map probed in
   the running job is announced: the grid must differ from the one the machine held before
   the job and come back the same twice. A reply that lost a line (rows missing from the
   known map, or a gap between rows) is ignored, and a program started through HA without

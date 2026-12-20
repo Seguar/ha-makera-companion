@@ -26,7 +26,10 @@ NOISE_LIMIT_MM = 0.02     # mean |point - the middle of its two neighbours| abov
                           # noise (real maps 2026-12-12: 0.043 to 0.065 mm; a tilted, bowed or
                           # edge-lifted board with 5 um of noise stays under 0.007 mm)
 POLL_S = 20               # during a job, re-read the grid this often ...
-POLL_FOR_S = 900          # ... for at most this long after the job starts
+POLL_FOR_S = 900          # ... for the first probed row at most this long after the job starts; while
+                          # rows keep arriving the poll goes on (a 15 x 15 map takes ~16 min: LG19
+                          # 2026-12-20 was cut off at 13 of 15 rows) ...
+POLL_MAX_S = 3 * 3600     # ... but never longer than this
 STABLE_S = 90             # the machine fills the grid row by row: it is complete when the probe
                           # is put away (next tool change) or nothing changed for this long
 CONFIRM_READS = 4         # the finished grid must come back the same twice (a reply can lose a line)
@@ -337,7 +340,8 @@ class HeightMap:
             _LOGGER.debug("height map read failed: %s", err)
 
     async def _poll_job(self):
-        deadline = time.time() + POLL_FOR_S
+        start = time.time()
+        deadline = start + POLL_FOR_S
         before, last, changed_at, read = self.grid, None, 0.0, None
         self._probe_done.clear()
         self._probing = False
@@ -349,6 +353,8 @@ class HeightMap:
                         _LOGGER.debug("height map reply lost lines: ignored")
                     elif grid and grid != before and grid != last:
                         last, changed_at, self._probing = grid, time.time(), True
+                        # a row arrived: time for the next one, as the STABLE_S check below allows
+                        deadline = min(start + POLL_MAX_S, max(deadline, changed_at + STABLE_S + 2 * POLL_S))
                         await self._store(grid, announce=False)      # progress in HA, no message yet
                 except asyncio.CancelledError:
                     raise
