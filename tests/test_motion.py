@@ -5,6 +5,10 @@ ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 spec = importlib.util.spec_from_file_location("motion", os.path.join(ROOT, "motion.py"))
 M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
+spec = importlib.util.spec_from_file_location("jobplan", os.path.join(ROOT, "jobplan.py"))
+P = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(P)
+DEMO = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "docs", "images", "demo.cnc")
 
 MODEL = M.Model({"safe_top_mz": -4.0, "keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}]})
 WCO = (-189.74, -194.23)
@@ -348,6 +352,31 @@ class Obstacles(unittest.TestCase):
                      dict(obstacles=[dict(self.clamp, x1=-300)])):
             with self.assertRaises(ValueError):
                 M.Model(data)
+
+
+class ReadmeDemo(unittest.TestCase):
+    """docs/images/demo.cnc with the default limits, as the README pictures show it."""
+
+    def check(self, leveling=True, size=(80.0, 45.0), corner=-5.0):
+        with open(DEMO, encoding="utf-8") as fh:
+            text = fh.read()
+        model = M.Model({"keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}]})
+        board = M.Board.at_origin(WCO, size, x=corner, y=corner)
+        park = status(-11.6, -14.6, -1.0, tool=1)
+        return M.Sim(model, board, park, P.bounds(text) if leveling else None).run(text)
+
+    def test_leveled_passes(self):
+        self.assertEqual(self.check()["min_z"], -1.8)
+
+    def test_from_park_is_refused_over_the_tool_sensor(self):
+        with self.assertRaisesRegex(M.MotionError, "keep-out 'tool sensor'") as e:
+            self.check(leveling=False)
+        self.assertEqual(e.exception.line, "G0 Z5.0")
+
+    def test_stock_no_bigger_than_the_part_is_refused(self):
+        """The outline runs along the part's edge, so its cutter needs stock around it."""
+        with self.assertRaisesRegex(M.MotionError, "tool edge outside the board"):
+            self.check(size=(70.0, 35.0), corner=0.0)
 
 
 if __name__ == "__main__":

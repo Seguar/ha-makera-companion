@@ -45,13 +45,13 @@ GRID = {"x": [0.0, 8.75, 17.5, 26.25, 35.0, 43.75, 52.5, 61.25, 70.0],
 
 
 def demo_gcode():
-    out = ["(DEMO BOARD 70 x 35 mm)", "(T1: V-bit 30 deg x 0.1 mm)", "(T2: Corn 0.8 mm)",
+    out = ["(DEMO BOARD 70 x 35 mm, stock 80 x 45 mm)", "(T1: V-bit 30 deg x 0.1 mm)", "(T2: Corn 0.8 mm)",
            "G90 G94", "G21", "G0 Z5.0"]
     f = lambda v: f"{v:.3f}"
 
     def loop(pts, z=-0.05, feed=300):
         out.append(f"G0 X{f(pts[0][0])} Y{f(pts[0][1])}")
-        out.append("G0 Z0.5")
+        out.append("G0 Z1.0")
         out.append(f"G1 Z{z} F100")
         for i, (x, y) in enumerate(pts[1:] + pts[:1]):
             out.append(f"G1 X{f(x)} Y{f(y)}" + (f" F{feed}" if i == 0 else ""))
@@ -59,7 +59,7 @@ def demo_gcode():
 
     def ring(cx, cy, r, z=-0.05):
         out.append(f"G0 X{f(cx + r)} Y{f(cy)}")
-        out.append("G0 Z0.5")
+        out.append("G0 Z1.0")
         out.append(f"G1 Z{z} F100")
         out.append(f"G3 X{f(cx + r)} Y{f(cy)} I{f(-r)} J0 F300")
         out.append("G0 Z2.0")
@@ -101,10 +101,10 @@ def demo_gcode():
 
     out += ["T2 M6", "S12000 M3", "G4 S3"]
     for x, y in header + pads:                                  # holes
-        out += [f"G0 X{f(x)} Y{f(y)}", "G0 Z0.5", "G1 Z-1.8 F80", "G0 Z2.0"]
+        out += [f"G0 X{f(x)} Y{f(y)}", "G0 Z1.0", "G1 Z-1.8 F80", "G0 Z2.0"]
     r = 3.0                                                     # outline, rounded corners, 3 passes
     for z in (-0.6, -1.2, -1.8):
-        out += [f"G0 X{f(r)} Y0.000", "G0 Z0.5", f"G1 Z{z} F100",
+        out += [f"G0 X{f(r)} Y0.000", "G0 Z1.0", f"G1 Z{z} F100",
                 "G1 X67.000 Y0.000 F400", "G3 X70.000 Y3.000 I0 J3.000",
                 "G1 X70.000 Y32.000", "G3 X67.000 Y35.000 I-3.000 J0",
                 "G1 X3.000 Y35.000", "G3 X0.000 Y32.000 I0 J-3.000",
@@ -132,17 +132,17 @@ def monitor_png(tp, line, size=M.SIZE):
 
 
 def motion_checks(text, only_3d=False):
-    """The motion guard on demo.cnc: firmware-default park and tool sensor, the work origin 5 mm
-    in from Studio's anchor. demo.cnc rapids down to Z0.5, so this model allows that."""
-    G, V, D = load("motion"), load("motionview"), load("motion3d")
-    model = G.Model({"keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}],
-                     "rapid_min_work_z": 0.5})
+    """The motion guard on demo.cnc with its default limits: firmware-default park and tool sensor,
+    80 x 45 mm stock with its corner at Studio's anchor, the work origin 5 mm in from that corner.
+    tests/test_motion.py (ReadmeDemo) checks the same two cases."""
+    G, V, D, P = load("motion"), load("motionview"), load("motion3d"), load("jobplan")
+    model = G.Model({"keepouts": [{"name": "tool sensor", "x": -11.4, "y": -13.3, "r": 10.0}]})
     wco, zoff = (-187.4, -189.3), -40.0
-    board = G.Board.at_origin(wco, (70.0, 35.0), name="demo 70 x 35")
+    board = G.Board.at_origin(wco, (80.0, 45.0), x=-5.0, y=-5.0, name="demo 80 x 45")
     park = {"mpos": [-11.6, -14.6, -1.0], "wpos_x": -11.6 - wco[0], "wpos_y": -14.6 - wco[1],
             "wpos_z": -1.0 - zoff, "tool": 1}
     for name, area, how in (("motion_check_refused", None, "not leveled, from the park position"),
-                            ("motion_check_passed", (6.0, 6.0, 64.0, 29.0), "leveled")):
+                            ("motion_check_passed", P.bounds(text), "leveled")):
         sim = G.Sim(model, board, park, area)
         sim.trace = []
         err = None

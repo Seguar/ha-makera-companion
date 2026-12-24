@@ -206,6 +206,10 @@ Notes:
   under that folder, as are the height maps and timelapses); the event's `picture` attribute
   is its path, for a notification.
 
+  The pictures show [`demo.cnc`](docs/images/demo.cnc) with the default limits on 80 × 45 mm
+  stock (`set_board` with `width: 80`, `height: 45`, `x: -5`, `y: -5`): started from the park
+  position without leveling, then with leveling.
+
   ![Motion check: demo.cnc started from the park position without leveling, refused at its first G0 Z5 over the tool sensor](docs/images/motion_check_refused.png)
   ![Motion check: demo.cnc with leveling, passed](docs/images/motion_check_passed.png)
 
@@ -548,9 +552,9 @@ job flow.
 Home Assistant's built-in **Model Context Protocol Server** integration (Settings → Devices &
 services → Add integration → *Model Context Protocol Server*) lets an AI agent such as Claude
 Code use Home Assistant as a tool server, at `http://<home-assistant>:8123/mcp_server/sse` with
-a long-lived access token. On Home Assistant 2026.12 it offers `search_actions` and
-`call_action`, so the agent finds and calls this integration's services directly, and it reads
-the entities like any other state:
+a long-lived access token. On Home Assistant 2026.12 it offers `homeassistant__search_actions`
+and `homeassistant__call_action`, so the agent finds and calls this integration's services
+directly, and it reads the entities like any other state:
 
 | The agent wants to | It calls or reads |
 |---|---|
